@@ -42,14 +42,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   useEffect(() => {
     const onDocPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
+
       if (fileMenuRef.current && !fileMenuRef.current.contains(target)) {
         setShowFileMenu(false);
         setShowExportSub(false);
       }
+
       if (usersMenuRef.current && !usersMenuRef.current.contains(target)) {
         setShowUsers(false);
       }
     };
+
     document.addEventListener('pointerdown', onDocPointerDown);
     return () => document.removeEventListener('pointerdown', onDocPointerDown);
   }, []);
@@ -69,11 +72,13 @@ export const Navbar: React.FC<NavbarProps> = ({
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
     try {
       onImportElements(await importFromJSON(file));
     } catch {
       alert('Invalid JSON file.');
     }
+
     e.target.value = '';
   };
 
@@ -105,16 +110,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                   [X]
                 </button>
               </div>
+
               <div className="max-h-36 overflow-y-auto space-y-1 mb-3">
                 {users.map((u) => (
-                  <div key={u.id} className="flex items-center gap-2 px-1.5 py-1 bg-white border border-[#181816]">
-                    <span className="w-2.5 h-2.5 shrink-0 border border-[#181816]" style={{ backgroundColor: u.color }} />
+                  <div
+                    key={u.id}
+                    className="flex items-center gap-2 px-1.5 py-1 bg-white border border-[#181816]"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 shrink-0 border border-[#181816]"
+                      style={{ backgroundColor: u.color }}
+                    />
                     <span className="truncate font-medium">
                       {u.name} {u.id === currentUser.id ? '(YOU)' : ''}
                     </span>
                   </div>
                 ))}
               </div>
+
               <div className="border-t-2 border-[#181816] pt-2">
                 <input
                   type="text"
@@ -124,6 +137,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   className="w-full px-2 py-1 bg-white border-2 border-[#181816] mb-2 text-xs"
                   placeholder="Your handle"
                 />
+
                 <div className="flex gap-1.5">
                   {PRESET_COLORS.map((c) => (
                     <button
@@ -183,6 +197,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     >
                       PNG
                     </button>
+
                     <button
                       onClick={() => {
                         exportToJSON(elements, roomId);
@@ -237,6 +252,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             -
           </button>
+
           <button
             onClick={onResetView}
             className="px-1.5 sm:px-2 py-1 bg-white border-y-2 border-[#181816] hover:bg-[#F4D35E] min-w-[44px] sm:min-w-[50px] text-center font-semibold"
@@ -244,6 +260,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             {Math.round(camera.zoom * 100)}%
           </button>
+
           <button
             onClick={() => adjustZoom(0.15)}
             className="px-1.5 sm:px-2 py-1 bg-white border-2 border-[#181816] hover:bg-[#F4D35E]"

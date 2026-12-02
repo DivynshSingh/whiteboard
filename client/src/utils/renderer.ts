@@ -19,15 +19,17 @@ export function renderGrid(
   camera: Camera
 ) {
   ctx.save();
-  ctx.fillStyle = '#F4F1EA'; // Archival Newsprint
+  ctx.fillStyle = '#F4F1EA';
   ctx.fillRect(0, 0, width, height);
 
   const gridSize = 24 * camera.zoom;
+
   if (gridSize > 6) {
     const offsetX = camera.x % gridSize;
     const offsetY = camera.y % gridSize;
-    ctx.fillStyle = '#CFC9BA'; // Newsprint drafting dot
     const dotRadius = camera.zoom > 1.5 ? 1.4 : 1;
+
+    ctx.fillStyle = '#CFC9BA';
 
     for (let x = offsetX; x < width; x += gridSize) {
       for (let y = offsetY; y < height; y += gridSize) {
@@ -37,13 +39,22 @@ export function renderGrid(
       }
     }
   }
+
   ctx.restore();
 }
 
-function setStrokeStyle(ctx: CanvasRenderingContext2D, style?: 'solid' | 'dashed' | 'dotted', width = 2) {
-  if (style === 'dashed') ctx.setLineDash([width * 3, width * 2]);
-  else if (style === 'dotted') ctx.setLineDash([width, width * 1.5]);
-  else ctx.setLineDash([]);
+function setStrokeStyle(
+  ctx: CanvasRenderingContext2D,
+  style?: 'solid' | 'dashed' | 'dotted',
+  width = 2
+) {
+  if (style === 'dashed') {
+    ctx.setLineDash([width * 3, width * 2]);
+  } else if (style === 'dotted') {
+    ctx.setLineDash([width, width * 1.5]);
+  } else {
+    ctx.setLineDash([]);
+  }
 }
 
 export function drawStroke(ctx: CanvasRenderingContext2D, element: StrokeElement) {
@@ -63,6 +74,7 @@ export function drawStroke(ctx: CanvasRenderingContext2D, element: StrokeElement
   }
 
   const pts = element.points;
+
   if (pts.length === 1) {
     ctx.beginPath();
     ctx.arc(pts[0].x, pts[0].y, element.width / 2, 0, Math.PI * 2);
@@ -74,6 +86,7 @@ export function drawStroke(ctx: CanvasRenderingContext2D, element: StrokeElement
 
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
+
   if (pts.length === 2) {
     ctx.lineTo(pts[1].x, pts[1].y);
   } else {
@@ -82,6 +95,7 @@ export function drawStroke(ctx: CanvasRenderingContext2D, element: StrokeElement
       const yc = (pts[i].y + pts[i + 1].y) / 2;
       ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
     }
+
     ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
   }
 
@@ -101,6 +115,7 @@ export function drawShape(ctx: CanvasRenderingContext2D, element: ShapeElement) 
   const h = Math.abs(element.height);
 
   ctx.beginPath();
+
   if (element.type === 'rectangle') {
     ctx.rect(x, y, w, h);
   } else {
@@ -111,9 +126,11 @@ export function drawShape(ctx: CanvasRenderingContext2D, element: ShapeElement) 
     ctx.fillStyle = element.fill;
     ctx.fill();
   }
+
   if (element.strokeWidth > 0 && element.color !== 'transparent') {
     ctx.stroke();
   }
+
   ctx.restore();
 }
 
@@ -136,6 +153,7 @@ export function drawLine(ctx: CanvasRenderingContext2D, element: LineElement) {
     // Stop shaft inside the base of the triangle so nothing protrudes past the tip
     if (len > baseOffset * 0.85) {
       const shaftEndLen = len - baseOffset * 0.85;
+
       ctx.lineCap = 'butt';
       ctx.beginPath();
       ctx.moveTo(element.x1, element.y1);
@@ -173,18 +191,23 @@ export function drawLine(ctx: CanvasRenderingContext2D, element: LineElement) {
 
 export function drawText(ctx: CanvasRenderingContext2D, element: TextElement) {
   if (!element.text) return;
+
   ctx.save();
+
   const fontStyle = element.italic ? 'italic ' : '';
   const fontWeight = element.bold ? 'bold ' : 'normal ';
+
   ctx.font = `${fontStyle}${fontWeight}${element.fontSize}px ${element.fontFamily || '"Space Grotesk", sans-serif'}`;
   ctx.fillStyle = element.color;
   ctx.textBaseline = 'top';
 
   const lines = element.text.split('\n');
   const lineHeight = element.fontSize * 1.3;
+
   for (let i = 0; i < lines.length; i++) {
     ctx.fillText(lines[i], element.x, element.y + i * lineHeight);
   }
+
   ctx.restore();
 }
 
@@ -193,14 +216,17 @@ export function drawElement(ctx: CanvasRenderingContext2D, element: WhiteboardEl
     case 'stroke':
       drawStroke(ctx, element);
       break;
+
     case 'rectangle':
     case 'ellipse':
       drawShape(ctx, element);
       break;
+
     case 'line':
     case 'arrow':
       drawLine(ctx, element);
       break;
+
     case 'text':
       drawText(ctx, element);
       break;
@@ -216,7 +242,7 @@ export function drawSelectionBox(
   if (!bbox) return;
 
   ctx.save();
-  ctx.strokeStyle = '#1B4965'; // Risograph Federal Blue
+  ctx.strokeStyle = '#1B4965';
   ctx.lineWidth = 1.5 / camera.zoom;
   ctx.setLineDash([4 / camera.zoom, 4 / camera.zoom]);
 
@@ -227,12 +253,14 @@ export function drawSelectionBox(
   ctx.fillStyle = '#FFFFFF';
   ctx.strokeStyle = '#181816';
   ctx.lineWidth = 1.5 / camera.zoom;
+
   const handleSize = 8 / camera.zoom;
 
   for (const h of getResizeHandles(bbox)) {
     ctx.fillRect(h.x - handleSize / 2, h.y - handleSize / 2, handleSize, handleSize);
     ctx.strokeRect(h.x - handleSize / 2, h.y - handleSize / 2, handleSize, handleSize);
   }
+
   ctx.restore();
 }
 
@@ -243,6 +271,7 @@ export function drawMarquee(
   camera: Camera
 ) {
   ctx.save();
+
   const minX = Math.min(start.x, current.x);
   const minY = Math.min(start.y, current.y);
   const w = Math.abs(current.x - start.x);
@@ -255,6 +284,7 @@ export function drawMarquee(
   ctx.lineWidth = 1.25 / camera.zoom;
   ctx.setLineDash([4 / camera.zoom, 4 / camera.zoom]);
   ctx.strokeRect(minX, minY, w, h);
+
   ctx.restore();
 }
 
@@ -285,6 +315,7 @@ export function drawRemoteCursors(
   camera: Camera
 ) {
   ctx.save();
+
   for (const user of users) {
     if (!user.cursor || user.id === currentUserId) continue;
 
@@ -313,14 +344,17 @@ export function drawRemoteCursors(
 
     const badgeText = (user.name || 'ANON').toUpperCase();
     ctx.font = '700 10px "IBM Plex Mono", monospace';
+
     const textWidth = ctx.measureText(badgeText).width;
     const badgeHeight = 18;
     const badgeWidth = textWidth + 10;
 
     ctx.fillStyle = '#181816';
     ctx.fillRect(15, 13, badgeWidth, badgeHeight);
+
     ctx.fillStyle = color;
     ctx.fillRect(13, 11, badgeWidth, badgeHeight);
+
     ctx.strokeStyle = '#181816';
     ctx.lineWidth = 1.2;
     ctx.strokeRect(13, 11, badgeWidth, badgeHeight);
@@ -331,6 +365,7 @@ export function drawRemoteCursors(
 
     ctx.restore();
   }
+
   ctx.restore();
 }
 
@@ -340,6 +375,7 @@ export function drawLaserTrails(
   now: number
 ) {
   const DURATION = 1400;
+
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -352,6 +388,7 @@ export function drawLaserTrails(
       if (validPoints.length === 1) {
         const age = now - validPoints[0].timestamp;
         const alpha = Math.max(0, 1 - age / DURATION);
+
         ctx.beginPath();
         ctx.arc(validPoints[0].point.x, validPoints[0].point.y, 4 * alpha, 0, Math.PI * 2);
         ctx.fillStyle = trail.color || '#E33E2B';

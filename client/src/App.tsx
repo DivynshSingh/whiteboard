@@ -20,9 +20,31 @@ import { translateElement } from './utils/geometry';
 const NAMES = ['Klee', 'Albers', 'Moholy', 'Breuer', 'Gropius', 'Bayer', 'Stölzl', 'Brandt'];
 const COLORS = ['#E33E2B', '#1B4965', '#C25E38', '#2D6A4F', '#7B2CBF', '#D97706'];
 
+const KEY_TO_TOOL: Record<string, ToolType> = {
+  v: 'select',
+  h: 'pan',
+  e: 'eraser',
+  r: 'rectangle',
+  o: 'ellipse',
+  a: 'arrow',
+  l: 'line',
+  t: 'text',
+  k: 'laser'
+};
+
 interface HistoryState {
   index: number;
-  historySnapshots: WhiteboardElement[][];
+  snapshots: WhiteboardElement[][];
+}
+
+function upsertElement(list: WhiteboardElement[], element: WhiteboardElement): WhiteboardElement[] {
+  const exists = list.some((el) => el.id === element.id);
+
+  if (exists) {
+    return list.map((el) => (el.id === element.id ? element : el));
+  }
+
+  return [...list, element];
 }
 
 export const App: React.FC = () => {
@@ -31,6 +53,7 @@ export const App: React.FC = () => {
       const saved = localStorage.getItem('whiteboard_user');
       if (saved) return JSON.parse(saved);
     } catch {}
+
     return {
       id: generateId(),
       name: NAMES[Math.floor(Math.random() * NAMES.length)],
@@ -47,14 +70,15 @@ export const App: React.FC = () => {
 
   const [elements, setElements] = useState<WhiteboardElement[]>([]);
   const elementsRef = useRef(elements);
+
   useEffect(() => {
     elementsRef.current = elements;
   }, [elements]);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  // Unified history object: { index, historySnapshots }
-  const [history, setHistory] = useState<HistoryState>({ index: -1, historySnapshots: [] });
+  // Unified history state: { index, snapshots }
+  const [history, setHistory] = useState<HistoryState>({ index: -1, snapshots: [] });
 
   const [currentTool, setCurrentTool] = useState<ToolType>('pen');
   const [strokeColor, setStrokeColor] = useState('#181816');
@@ -70,8 +94,8 @@ export const App: React.FC = () => {
 
   const pushHistory = useCallback((snapshot: WhiteboardElement[]) => {
     setHistory((prev) => {
-      const nextSnapshots = [...prev.historySnapshots.slice(0, prev.index + 1), snapshot].slice(-60);
-      return { index: nextSnapshots.length - 1, historySnapshots: nextSnapshots };
+      const nextSnapshots = [...prev.snapshots.slice(0, prev.index + 1), snapshot].slice(-60);
+      return { index: nextSnapshots.length - 1, snapshots: nextSnapshots };
     });
   }, []);
 
@@ -80,11 +104,11 @@ export const App: React.FC = () => {
   }, [currentUser]);
 
   useEffect(() => {
-    if (isJoined) {
-      const url = new URL(window.location.href);
-      url.searchParams.set('room', roomId);
-      window.history.replaceState({}, '', url.toString());
-    }
+    if (!isJoined) return;
+
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', roomId);
+    window.history.replaceState({}, '', url.toString());
   }, [roomId, isJoined]);
 
   // Prevent browser pinch-zoom of the UI shell & Safari gesture zoom globally
@@ -98,6 +122,7 @@ export const App: React.FC = () => {
     document.addEventListener('gesturestart', preventGesture, { passive: false } as AddEventListenerOptions);
     document.addEventListener('gesturechange', preventGesture, { passive: false } as AddEventListenerOptions);
     document.addEventListener('gestureend', preventGesture, { passive: false } as AddEventListenerOptions);
+
     return () => {
       window.removeEventListener('wheel', preventCtrlWheel);
       document.removeEventListener('gesturestart', preventGesture);
@@ -123,168 +148,171 @@ export const App: React.FC = () => {
 
         const newPt = { point, timestamp: Date.now() };
         const idx = userTrails.findIndex((t) => t.id === trailId);
+
         if (idx >= 0) {
-          const updatedTrails = userTrails.map((t, i) =>
-            i === idx ? { ...t, points: [...t.points.slice(-80), newPt] } : t
+          next.set(
+            userId,
+            userTrails.map((t, i) => (i === idx ? { ...t, points: [...t.points.slice(-80), newPt] } : t))
           );
-          next.set(userId, updatedTrails);
         } else {
-          next.set(userId, [
-            ...userTrails,
-            { id: trailId, userId, userName, color, points: [newPt] }
-          ]);
+          next.set(userId, [...userTrails, { id: trailId, userId, userName, color, points: [newPt] }]);
         }
+
         return next;
       });
     },
     []
   );
 
-  // Socket.io connection
+  // Socket.io room subscription
   useEffect(() => {
     if (!isJoined) return;
+
     const socket = socketService.connect();
     socketService.joinRoom(roomId, currentUser);
 
-    const onRoomState = (data: { elements: WhiteboardElement[]; users: User[] }) => {
-      const initial = data.elements || [];
-      setElements(initial);
-      setUsers(data.users || []);
-      setHistory({ index: 0, historySnapshots: [initial] });
-    };
-
-    const onUserJoined = (user: User) => {
-      setUsers((prev) => [...prev.filter((u) => u.id !== user.id), user]);
-    };
-
-    const onUserLeft = (userId: string) => {
-      setUsers((prev) => prev.filter((u) => u.id !== userId));
-      setRemoteStreams((prev) => {
-        const next = new Map(prev);
-        next.delete(userId);
-        return next;
-      });
-    };
-
-    const onRemoteCursor = ({ userId, cursor }: { userId: string; cursor: Point | null }) => {
-      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, cursor } : u)));
-    };
-
-    const onRemoteLaser = ({
-      userId,
-      userName,
-      color,
-      trailId,
-      point
-    }: {
-      userId: string;
-      userName: string;
-      color: string;
-      trailId: string;
-      point: Point | null;
-    }) => {
-      if (trailId) appendLaserPoint(userId, userName, color, trailId, point);
-    };
-
-    const onStreamPoint = ({
-      userId,
-      strokeId,
-      point,
-      color,
-      width,
-      isHighlighter
-    }: {
-      userId: string;
-      strokeId: string;
-      point: Point;
-      color: string;
-      width: number;
-      isHighlighter?: boolean;
-    }) => {
-      setRemoteStreams((prev) => {
-        const next = new Map(prev);
-        const existing = next.get(userId);
-        if (existing && existing.strokeId === strokeId) {
-          next.set(userId, { ...existing, points: [...existing.points, point] });
-        } else {
-          next.set(userId, { userId, strokeId, points: [point], color, width, isHighlighter });
+    const listeners: Array<[string, (...args: never[]) => void]> = [
+      [
+        'room-state',
+        (data: { elements: WhiteboardElement[]; users: User[] }) => {
+          const initial = data.elements || [];
+          setElements(initial);
+          setUsers(data.users || []);
+          setHistory({ index: 0, snapshots: [initial] });
         }
-        return next;
-      });
-    };
+      ],
+      [
+        'user-joined',
+        (user: User) => {
+          setUsers((prev) => [...prev.filter((u) => u.id !== user.id), user]);
+        }
+      ],
+      [
+        'user-left',
+        (userId: string) => {
+          setUsers((prev) => prev.filter((u) => u.id !== userId));
+          setRemoteStreams((prev) => {
+            const next = new Map(prev);
+            next.delete(userId);
+            return next;
+          });
+        }
+      ],
+      [
+        'remote-cursor',
+        ({ userId, cursor }: { userId: string; cursor: Point | null }) => {
+          setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, cursor } : u)));
+        }
+      ],
+      [
+        'remote-laser',
+        ({
+          userId,
+          userName,
+          color,
+          trailId,
+          point
+        }: {
+          userId: string;
+          userName: string;
+          color: string;
+          trailId: string;
+          point: Point | null;
+        }) => {
+          if (trailId) appendLaserPoint(userId, userName, color, trailId, point);
+        }
+      ],
+      [
+        'stream-point',
+        ({
+          userId,
+          strokeId,
+          point,
+          color,
+          width,
+          isHighlighter
+        }: {
+          userId: string;
+          strokeId: string;
+          point: Point;
+          color: string;
+          width: number;
+          isHighlighter?: boolean;
+        }) => {
+          setRemoteStreams((prev) => {
+            const next = new Map(prev);
+            const existing = next.get(userId);
 
-    const onStreamEnded = ({ userId, element }: { userId: string; element: WhiteboardElement }) => {
-      setRemoteStreams((prev) => {
-        const next = new Map(prev);
-        next.delete(userId);
-        return next;
-      });
-      setElements((prev) =>
-        prev.some((el) => el.id === element.id)
-          ? prev.map((el) => (el.id === element.id ? element : el))
-          : [...prev, element]
-      );
-    };
+            if (existing && existing.strokeId === strokeId) {
+              next.set(userId, { ...existing, points: [...existing.points, point] });
+            } else {
+              next.set(userId, { userId, strokeId, points: [point], color, width, isHighlighter });
+            }
 
-    const onElementDrawn = (element: WhiteboardElement) => {
-      setElements((prev) =>
-        prev.some((el) => el.id === element.id)
-          ? prev.map((el) => (el.id === element.id ? element : el))
-          : [...prev, element]
-      );
-    };
+            return next;
+          });
+        }
+      ],
+      [
+        'stream-ended',
+        ({ userId, element }: { userId: string; element: WhiteboardElement }) => {
+          setRemoteStreams((prev) => {
+            const next = new Map(prev);
+            next.delete(userId);
+            return next;
+          });
+          setElements((prev) => upsertElement(prev, element));
+        }
+      ],
+      [
+        'element-drawn',
+        (element: WhiteboardElement) => {
+          setElements((prev) => upsertElement(prev, element));
+        }
+      ],
+      [
+        'elements-updated',
+        (updated: WhiteboardElement[]) => {
+          const map = new Map(updated.map((el) => [el.id, el]));
+          setElements((prev) => prev.map((el) => map.get(el.id) || el));
+        }
+      ],
+      [
+        'elements-deleted',
+        (deletedIds: string[]) => {
+          const del = new Set(deletedIds);
+          setElements((prev) => prev.filter((el) => !del.has(el.id)));
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            deletedIds.forEach((id) => next.delete(id));
+            return next;
+          });
+        }
+      ],
+      [
+        'canvas-cleared',
+        () => {
+          setElements([]);
+          setSelectedIds(new Set());
+        }
+      ],
+      [
+        'elements-synced',
+        (synced: WhiteboardElement[]) => {
+          setElements(synced);
+          setSelectedIds(new Set());
+        }
+      ]
+    ];
 
-    const onElementsUpdated = (updated: WhiteboardElement[]) => {
-      const map = new Map(updated.map((el) => [el.id, el]));
-      setElements((prev) => prev.map((el) => map.get(el.id) || el));
-    };
-
-    const onElementsDeleted = (deletedIds: string[]) => {
-      const del = new Set(deletedIds);
-      setElements((prev) => prev.filter((el) => !del.has(el.id)));
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        deletedIds.forEach((id) => next.delete(id));
-        return next;
-      });
-    };
-
-    const onCanvasCleared = () => {
-      setElements([]);
-      setSelectedIds(new Set());
-    };
-
-    const onElementsSynced = (synced: WhiteboardElement[]) => {
-      setElements(synced);
-      setSelectedIds(new Set());
-    };
-
-    socket.on('room-state', onRoomState);
-    socket.on('user-joined', onUserJoined);
-    socket.on('user-left', onUserLeft);
-    socket.on('remote-cursor', onRemoteCursor);
-    socket.on('remote-laser', onRemoteLaser);
-    socket.on('stream-point', onStreamPoint);
-    socket.on('stream-ended', onStreamEnded);
-    socket.on('element-drawn', onElementDrawn);
-    socket.on('elements-updated', onElementsUpdated);
-    socket.on('elements-deleted', onElementsDeleted);
-    socket.on('canvas-cleared', onCanvasCleared);
-    socket.on('elements-synced', onElementsSynced);
+    for (const [event, fn] of listeners) {
+      socket.on(event, fn as (...args: unknown[]) => void);
+    }
 
     return () => {
-      socket.off('room-state', onRoomState);
-      socket.off('user-joined', onUserJoined);
-      socket.off('user-left', onUserLeft);
-      socket.off('remote-cursor', onRemoteCursor);
-      socket.off('remote-laser', onRemoteLaser);
-      socket.off('stream-point', onStreamPoint);
-      socket.off('stream-ended', onStreamEnded);
-      socket.off('element-drawn', onElementDrawn);
-      socket.off('elements-updated', onElementsUpdated);
-      socket.off('elements-deleted', onElementsDeleted);
-      socket.off('canvas-cleared', onCanvasCleared);
-      socket.off('elements-synced', onElementsSynced);
+      for (const [event, fn] of listeners) {
+        socket.off(event, fn as (...args: unknown[]) => void);
+      }
     };
   }, [isJoined, roomId, currentUser, appendLaserPoint]);
 
@@ -292,17 +320,24 @@ export const App: React.FC = () => {
   useEffect(() => {
     const timer = setInterval(() => {
       const now = Date.now();
+
       setLaserTrails((prev) => {
         const next = new Map<string, LaserTrail[]>();
+
         prev.forEach((trails, userId) => {
           const active = trails
             .map((t) => ({ ...t, points: t.points.filter((p) => now - p.timestamp < 1400) }))
             .filter((t) => t.points.length > 0);
-          if (active.length > 0) next.set(userId, active);
+
+          if (active.length > 0) {
+            next.set(userId, active);
+          }
         });
+
         return next;
       });
     }, 200);
+
     return () => clearInterval(timer);
   }, []);
 
@@ -319,6 +354,7 @@ export const App: React.FC = () => {
     (updated: WhiteboardElement[], commit = false) => {
       const map = new Map(updated.map((el) => [el.id, el]));
       const next = elementsRef.current.map((el) => map.get(el.id) || el);
+
       setElements(next);
       if (commit) pushHistory(next);
       socketService.emitUpdateElements(roomId, updated);
@@ -334,6 +370,7 @@ export const App: React.FC = () => {
     (ids: string[]) => {
       const del = new Set(ids);
       const next = elementsRef.current.filter((el) => !del.has(el.id));
+
       setElements(next);
       setSelectedIds(new Set());
       pushHistory(next);
@@ -344,6 +381,7 @@ export const App: React.FC = () => {
 
   const handleClearCanvas = useCallback(() => {
     if (elementsRef.current.length === 0) return;
+
     if (window.confirm('Clear the entire studio board?')) {
       setElements([]);
       setSelectedIds(new Set());
@@ -362,35 +400,29 @@ export const App: React.FC = () => {
     [roomId, pushHistory]
   );
 
-  const canUndo = history.index > 0;
-  const canRedo = history.index < history.historySnapshots.length - 1;
+  const stepHistory = useCallback(
+    (delta: -1 | 1) => {
+      const targetIdx = history.index + delta;
+      if (targetIdx < 0 || targetIdx >= history.snapshots.length) return;
 
-  const handleUndo = useCallback(() => {
-    if (!canUndo) return;
-    const prevIdx = history.index - 1;
-    const target = history.historySnapshots[prevIdx];
-    setHistory({ ...history, index: prevIdx });
-    setElements(target);
-    socketService.emitSyncElements(roomId, target);
-  }, [canUndo, history, roomId]);
-
-  const handleRedo = useCallback(() => {
-    if (!canRedo) return;
-    const nextIdx = history.index + 1;
-    const target = history.historySnapshots[nextIdx];
-    setHistory({ ...history, index: nextIdx });
-    setElements(target);
-    socketService.emitSyncElements(roomId, target);
-  }, [canRedo, history, roomId]);
+      const target = history.snapshots[targetIdx];
+      setHistory({ ...history, index: targetIdx });
+      setElements(target);
+      socketService.emitSyncElements(roomId, target);
+    },
+    [history, roomId]
+  );
 
   const handleDuplicateSelected = useCallback(() => {
     if (selectedIds.size === 0) return;
+
     const duplicated: WhiteboardElement[] = [];
     const newIds = new Set<string>();
     const offset = 20;
 
     for (const el of elementsRef.current) {
       if (!selectedIds.has(el.id)) continue;
+
       const id = generateId();
       newIds.add(id);
       duplicated.push(translateElement(el, offset, offset, id));
@@ -412,22 +444,25 @@ export const App: React.FC = () => {
     [currentUser, appendLaserPoint]
   );
 
-  // Keyboard shortcuts
+  // Global keyboard shortcuts (Undo/Redo, Duplicate, Tool selection)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
+        stepHistory(e.shiftKey ? 1 : -1);
         return;
       }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
-        handleRedo();
+        stepHistory(1);
         return;
       }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         handleDuplicateSelected();
@@ -435,30 +470,37 @@ export const App: React.FC = () => {
       }
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        const keyMap: Record<string, ToolType> = {
-          v: 'select',
-          h: 'pan',
-          e: 'eraser',
-          r: 'rectangle',
-          o: 'ellipse',
-          a: 'arrow',
-          l: 'line',
-          t: 'text',
-          k: 'laser'
-        };
         const k = e.key.toLowerCase();
-        if (k === 'p') setCurrentTool(e.shiftKey ? 'highlighter' : 'pen');
-        else if (keyMap[k]) setCurrentTool(keyMap[k]);
+
+        if (k === 'p') {
+          setCurrentTool(e.shiftKey ? 'highlighter' : 'pen');
+        } else if (KEY_TO_TOOL[k]) {
+          setCurrentTool(KEY_TO_TOOL[k]);
+        }
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, handleDuplicateSelected]);
+  }, [stepHistory, handleDuplicateSelected]);
 
   const selectedElements = useMemo(
     () => elements.filter((el) => selectedIds.has(el.id)),
     [elements, selectedIds]
   );
+
+  const updateSelected = (transform: (el: WhiteboardElement) => WhiteboardElement | null) => {
+    if (selectedIds.size === 0) return;
+
+    const changed = elements
+      .filter((el) => selectedIds.has(el.id))
+      .map(transform)
+      .filter((el): el is WhiteboardElement => el !== null);
+
+    if (changed.length > 0) {
+      handleUpdateElements(changed, true);
+    }
+  };
 
   return (
     <div className="relative w-screen h-dvh overflow-hidden bg-[#F4F1EA]">
@@ -495,66 +537,31 @@ export const App: React.FC = () => {
         strokeColor={strokeColor}
         onChangeStrokeColor={(color) => {
           setStrokeColor(color);
-          if (selectedIds.size > 0) {
-            handleUpdateElements(
-              elements.filter((el) => selectedIds.has(el.id)).map((el) => ({ ...el, color, updatedAt: Date.now() })),
-              true
-            );
-          }
+          updateSelected((el) => ({ ...el, color, updatedAt: Date.now() }));
         }}
         fillColor={fillColor}
         onChangeFillColor={(fill) => {
           setFillColor(fill);
-          if (selectedIds.size > 0) {
-            handleUpdateElements(
-              elements
-                .filter((el) => selectedIds.has(el.id) && 'fill' in el)
-                .map((el) => ({ ...el, fill, updatedAt: Date.now() } as WhiteboardElement)),
-              true
-            );
-          }
+          updateSelected((el) => ('fill' in el ? { ...el, fill, updatedAt: Date.now() } : null));
         }}
         strokeWidth={strokeWidth}
         onChangeStrokeWidth={(width) => {
           setStrokeWidth(width);
-          if (selectedIds.size > 0) {
-            handleUpdateElements(
-              elements
-                .filter((el) => selectedIds.has(el.id))
-                .map((el) =>
-                  el.type === 'stroke'
-                    ? { ...el, width, updatedAt: Date.now() }
-                    : 'strokeWidth' in el
-                    ? { ...el, strokeWidth: width, updatedAt: Date.now() }
-                    : el
-                ),
-              true
-            );
-          }
+          updateSelected((el) => {
+            if (el.type === 'stroke') return { ...el, width, updatedAt: Date.now() };
+            if ('strokeWidth' in el) return { ...el, strokeWidth: width, updatedAt: Date.now() };
+            return null;
+          });
         }}
         strokeStyle={strokeStyle}
         onChangeStrokeStyle={(style) => {
           setStrokeStyle(style);
-          if (selectedIds.size > 0) {
-            handleUpdateElements(
-              elements
-                .filter((el) => selectedIds.has(el.id) && 'strokeStyle' in el)
-                .map((el) => ({ ...el, strokeStyle: style, updatedAt: Date.now() } as WhiteboardElement)),
-              true
-            );
-          }
+          updateSelected((el) => ('strokeStyle' in el ? { ...el, strokeStyle: style, updatedAt: Date.now() } : null));
         }}
         fontSize={fontSize}
         onChangeFontSize={(size) => {
           setFontSize(size);
-          if (selectedIds.size > 0) {
-            handleUpdateElements(
-              elements
-                .filter((el) => selectedIds.has(el.id) && el.type === 'text')
-                .map((el) => ({ ...el, fontSize: size, updatedAt: Date.now() })),
-              true
-            );
-          }
+          updateSelected((el) => (el.type === 'text' ? { ...el, fontSize: size, updatedAt: Date.now() } : null));
         }}
         isBold={isBold}
         onToggleBold={() => setIsBold((p) => !p)}

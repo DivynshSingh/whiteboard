@@ -56,13 +56,19 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const isShapeOrLine =
     ['rectangle', 'ellipse', 'line', 'arrow'].includes(currentTool) ||
     selectedElements.some((e) => ['rectangle', 'ellipse', 'line', 'arrow'].includes(e.type));
-  const isStroke = currentTool === 'pen' || currentTool === 'highlighter' || selectedElements.some((e) => e.type === 'stroke');
+  const isStroke =
+    currentTool === 'pen' ||
+    currentTool === 'highlighter' ||
+    selectedElements.some((e) => e.type === 'stroke');
 
-  if (!hasSelection && !isText && !isShapeOrLine && !isStroke) return null;
+  if (!hasSelection && !isText && !isShapeOrLine && !isStroke) {
+    return null;
+  }
 
   const handleWidthChange = (val: string) => {
     setDraftWidth(val);
     const parsed = parseInt(val, 10);
+
     if (!Number.isNaN(parsed)) {
       onChangeStrokeWidth(Math.max(0, Math.min(24, parsed)));
     }
@@ -72,36 +78,59 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     setIsEditingWidth(false);
     const parsed = parseInt(draftWidth, 10);
     const clamped = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(24, parsed));
+
     setDraftWidth(String(clamped));
     onChangeStrokeWidth(clamped);
   };
+
+  const cycleStrokeStyle = () => {
+    if (strokeStyle === 'solid') onChangeStrokeStyle('dashed');
+    else if (strokeStyle === 'dashed') onChangeStrokeStyle('dotted');
+    else onChangeStrokeStyle('solid');
+  };
+
+  const fillModes = [
+    { label: 'NO FILL', val: 'transparent' },
+    { label: 'TINT', val: `${strokeColor}33` },
+    { label: 'SOLID', val: strokeColor }
+  ];
 
   return (
     <aside className="absolute left-3 top-26 z-20 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow-sm p-2 flex flex-col gap-2 font-mono-riso text-[10px]">
       {hasSelection && (
         <div className="flex items-center justify-between gap-2 pb-1.5 border-b-2 border-[#181816]">
           <span className="font-bold">{selectedElements.length} SEL</span>
+
           <div className="flex gap-1">
-            <button onClick={onDuplicateSelected} className="px-1.5 py-0.5 bg-white border border-[#181816] hover:bg-[#F4D35E]">
+            <button
+              onClick={onDuplicateSelected}
+              className="px-1.5 py-0.5 bg-white border border-[#181816] hover:bg-[#F4D35E]"
+            >
               DUP
             </button>
-            <button onClick={onDeleteSelected} className="px-1.5 py-0.5 bg-[#E33E2B] text-white border border-[#181816]">
+            <button
+              onClick={onDeleteSelected}
+              className="px-1.5 py-0.5 bg-[#E33E2B] text-white border border-[#181816]"
+            >
               DEL
             </button>
           </div>
         </div>
       )}
 
-      {/* Swatches */}
+      {/* Color Swatches */}
       <div className="flex items-center gap-1">
         {INK_SWATCHES.map((c) => (
           <button
             key={c}
             onClick={() => onChangeStrokeColor(c)}
-            className={`w-4 h-4 border border-[#181816] ${strokeColor === c ? 'ring-2 ring-[#E33E2B] ring-offset-1' : ''}`}
+            className={`w-4 h-4 border border-[#181816] ${
+              strokeColor === c ? 'ring-2 ring-[#E33E2B] ring-offset-1' : ''
+            }`}
             style={{ backgroundColor: c }}
           />
         ))}
+
         <input
           type="color"
           value={strokeColor}
@@ -111,10 +140,11 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         />
       </div>
 
-      {/* Stroke width (0-24) & style */}
+      {/* Stroke Width (0-24) & Style */}
       {(isStroke || isShapeOrLine) && (
         <div className="flex items-center gap-1.5">
           <label className="font-bold text-[#181816]">PX</label>
+
           <input
             type="number"
             min={0}
@@ -129,13 +159,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             className="w-12 px-1.5 py-0.5 bg-white border border-[#181816] text-[#181816] focus:outline-none focus:bg-[#FFFDF7]"
             title="Stroke width (0-24)"
           />
+
           {isShapeOrLine && (
             <button
-              onClick={() =>
-                onChangeStrokeStyle(
-                  strokeStyle === 'solid' ? 'dashed' : strokeStyle === 'dashed' ? 'dotted' : 'solid'
-                )
-              }
+              onClick={cycleStrokeStyle}
               className="px-1.5 py-0.5 bg-white border border-[#181816] hover:bg-[#F4D35E] uppercase ml-auto"
             >
               {strokeStyle.slice(0, 3)}
@@ -144,45 +171,40 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         </div>
       )}
 
-      {/* Fill (rectangles & ellipses only) */}
+      {/* Fill Mode (Rectangles & Ellipses only) */}
       {hasFill && (
         <div className="flex gap-1">
-          {[
-            { label: 'NO FILL', val: 'transparent' },
-            { label: 'TINT', val: `${strokeColor}33` },
-            { label: 'SOLID', val: strokeColor }
-          ].map((f) => (
+          {fillModes.map((mode) => (
             <button
-              key={f.label}
-              onClick={() => onChangeFillColor(f.val)}
+              key={mode.label}
+              onClick={() => onChangeFillColor(mode.val)}
               className={`flex-1 px-1 py-0.5 border border-[#181816] ${
-                (f.val === 'transparent' && fillColor === 'transparent') ||
-                (f.val.endsWith('33') && fillColor.endsWith('33')) ||
-                (f.val === strokeColor && fillColor === strokeColor)
+                fillColor === mode.val
                   ? 'bg-[#1B4965] text-white'
                   : 'bg-white hover:bg-[#F4D35E]'
               }`}
             >
-              {f.label}
+              {mode.label}
             </button>
           ))}
         </div>
       )}
 
-      {/* Typography */}
+      {/* Typography Controls */}
       {isText && (
         <div className="flex items-center gap-1">
-          {[16, 20, 28, 36].map((s) => (
+          {[16, 20, 28, 36].map((size) => (
             <button
-              key={s}
-              onClick={() => onChangeFontSize(s)}
+              key={size}
+              onClick={() => onChangeFontSize(size)}
               className={`px-1.5 py-0.5 border border-[#181816] ${
-                fontSize === s ? 'bg-[#181816] text-[#F4D35E]' : 'bg-white hover:bg-[#F4D35E]'
+                fontSize === size ? 'bg-[#181816] text-[#F4D35E]' : 'bg-white hover:bg-[#F4D35E]'
               }`}
             >
-              {s}
+              {size}
             </button>
           ))}
+
           <button
             onClick={onToggleBold}
             className={`px-1.5 py-0.5 border border-[#181816] font-bold ${

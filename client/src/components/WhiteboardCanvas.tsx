@@ -18,7 +18,8 @@ import {
   getElementBounds,
   getSelectionBounds,
   getHandleAtPoint,
-  translateElement
+  translateElement,
+  resizeShapeElement
 } from '../utils/geometry';
 import {
   renderGrid,
@@ -58,6 +59,27 @@ interface WhiteboardCanvasProps {
   onAddLaserPoint: (trailId: string, point: Point) => void;
 }
 
+function getCanvasCursor(
+  isPanning: boolean,
+  isSpacePressed: boolean,
+  isPointerDown: boolean,
+  currentTool: ToolType,
+  activeHandle: ResizeHandle | null
+): string {
+  if (isPanning || isSpacePressed || currentTool === 'pan') {
+    return isPointerDown || isPanning ? 'cursor-grabbing-custom' : 'cursor-grab-custom';
+  }
+
+  if (currentTool === 'select') {
+    return activeHandle ? 'cursor-nwse-resize' : 'cursor-default';
+  }
+
+  if (currentTool === 'text') return 'cursor-text';
+  if (currentTool === 'eraser') return 'cursor-pointer';
+
+  return 'cursor-crosshair-custom';
+}
+
 export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   roomId,
   currentUser,
@@ -85,11 +107,12 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cameraRef = useRef(camera);
+
   useEffect(() => {
     cameraRef.current = camera;
   }, [camera]);
 
-  // Pointer & pinch tracking
+  // Pointer, pinch, laser & drag snapshots
   const activePointersRef = useRef<Map<number, Point>>(new Map());
   const pinchRef = useRef<{ dist: number; mid: Point } | null>(null);
   const activeLaserIdRef = useRef<string | null>(null);
@@ -113,34 +136,44 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     fontSize: number;
   } | null>(null);
 
-  // Spacebar pan & Delete shortcut
+  // Spacebar temporary pan & Delete key for removing selected elements
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
-      if (e.code === 'Space' && !e.repeat) setIsSpacePressed(true);
-      else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
+        return;
+      }
+
+      if (e.code === 'Space' && !e.repeat) {
+        setIsSpacePressed(true);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
         e.preventDefault();
         onDeleteElements(Array.from(selectedIds));
       }
     };
+
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') setIsSpacePressed(false);
+      if (e.code === 'Space') {
+        setIsSpacePressed(false);
+      }
     };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [selectedIds, onDeleteElements]);
 
-  // Non-passive wheel listener on canvas: prevents browser left-swipe back & page pinch-zoom
+  // Non-passive wheel listener: blocks browser horizontal swipe-back & page pinch-zoom
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+
       const cam = cameraRef.current;
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
@@ -149,6 +182,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       if (e.ctrlKey || e.metaKey) {
         const factor = e.deltaY < 0 ? 1.06 : 0.94;
         const newZoom = Math.max(0.1, Math.min(5, cam.zoom * factor));
+
         onCameraChange({
           x: sx - (sx - cam.x) * (newZoom / cam.zoom),
           y: sy - (sy - cam.y) * (newZoom / cam.zoom),
@@ -167,9 +201,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     return () => canvas.removeEventListener('wheel', onWheel);
   }, [onCameraChange]);
 
-  // Render loop
+  // 60fps Canvas Render Loop
   useEffect(() => {
     let animId: number;
+
     const render = () => {
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
@@ -178,6 +213,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       const dpr = window.devicePixelRatio || 1;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
+
       if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
         canvas.width = w * dpr;
         canvas.height = h * dpr;
@@ -185,6 +221,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
       ctx.save();
       ctx.scale(dpr, dpr);
+
       renderGrid(ctx, w, h, camera);
 
       ctx.save();
@@ -195,20 +232,27 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         if (editingText?.id === el.id) continue;
         drawElement(ctx, el);
       }
-      if (currentDrawing) drawElement(ctx, currentDrawing);
+
+      if (currentDrawing) {
+        drawElement(ctx, currentDrawing);
+      }
+
       drawRemoteStreamStrokes(ctx, remoteStreams);
 
       if (selectedIds.size > 0) {
-        drawSelectionBox(ctx, elements.filter((el) => selectedIds.has(el.id)), camera);
+        const selected = elements.filter((el) => selectedIds.has(el.id));
+        drawSelectionBox(ctx, selected, camera);
       }
-      if (
+
+      const isMarqueeSelecting =
         currentTool === 'select' &&
         isPointerDown &&
         !activeHandle &&
         dragOriginRef.current.size === 0 &&
         startPoint &&
-        currentPoint
-      ) {
+        currentPoint;
+
+      if (isMarqueeSelecting) {
         drawMarquee(ctx, startPoint, currentPoint, camera);
       }
 
@@ -217,8 +261,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
       ctx.restore();
       ctx.restore();
+
       animId = requestAnimationFrame(render);
     };
+
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
   }, [
@@ -240,7 +286,9 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
   const commitEditingText = () => {
     if (!editingText) return;
+
     const trimmed = editingText.text.trim();
+
     if (editingText.id) {
       if (!trimmed) {
         onDeleteElements([editingText.id]);
@@ -268,16 +316,20 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         createdAt: Date.now(),
         updatedAt: Date.now()
       };
+
       onAddElement(newEl);
       socketService.emitDrawElement(roomId, newEl);
     }
+
     setEditingText(null);
   };
 
   const getPinchState = () => {
     const pts = Array.from(activePointersRef.current.values());
     if (pts.length < 2) return null;
+
     const [a, b] = pts;
+
     return {
       dist: Math.hypot(b.x - a.x, b.y - a.y),
       mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
@@ -293,9 +345,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
     activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
 
-    // Enter two-finger pinch mode on touch devices
+    // Switch into two-finger touch pinch mode when a second finger lands
     if (activePointersRef.current.size === 2) {
       pinchRef.current = getPinchState();
       setIsPointerDown(false);
@@ -349,6 +402,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       const selectedEls = elements.filter((el) => selectedIds.has(el.id));
       const bbox = getSelectionBounds(selectedEls);
       const handle = bbox ? getHandleAtPoint(canvasPt, bbox, camera.zoom) : null;
+
       if (handle) {
         setActiveHandle(handle);
         dragOriginRef.current = new Map(selectedEls.map((el) => [el.id, el]));
@@ -357,12 +411,15 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       }
 
       const hit = [...elements].reverse().find((el) => isPointInElement(canvasPt, el));
+
       if (hit) {
         const nextIds = new Set(e.shiftKey ? selectedIds : selectedIds.has(hit.id) ? selectedIds : [hit.id]);
+
         if (e.shiftKey) {
           if (nextIds.has(hit.id)) nextIds.delete(hit.id);
           else nextIds.add(hit.id);
         }
+
         onSelectElements(nextIds);
         dragOriginRef.current = new Map(
           elements.filter((el) => nextIds.has(el.id)).map((el) => [el.id, el])
@@ -372,6 +429,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         if (!e.shiftKey) onSelectElements(new Set());
         dragOriginRef.current = new Map();
       }
+
       return;
     }
 
@@ -379,6 +437,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       const strokeId = generateId();
       const isHighlighter = currentTool === 'highlighter';
       const width = isHighlighter ? strokeWidth * 3 : strokeWidth;
+
       const stroke: StrokeElement = {
         id: strokeId,
         creatorId: currentUser.id,
@@ -391,6 +450,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         createdAt: Date.now(),
         updatedAt: Date.now()
       };
+
       setCurrentDrawing(stroke);
       socketService.emitDrawStream(roomId, strokeId, canvasPt, strokeColor, width, isHighlighter);
       return;
@@ -442,22 +502,26 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
     }
 
-    // Two-finger pinch zoom & pan ONLY on canvas
+    // Two-finger touch pinch zooms & pans ONLY the canvas camera
     if (activePointersRef.current.size === 2 && pinchRef.current) {
       const next = getPinchState();
+
       if (next && pinchRef.current.dist > 0) {
         const cam = cameraRef.current;
         const scale = next.dist / pinchRef.current.dist;
         const newZoom = Math.max(0.1, Math.min(5, cam.zoom * scale));
         const dxMid = next.mid.x - pinchRef.current.mid.x;
         const dyMid = next.mid.y - pinchRef.current.mid.y;
+
         onCameraChange({
           x: next.mid.x - (pinchRef.current.mid.x - cam.x) * (newZoom / cam.zoom) + dxMid,
           y: next.mid.y - (pinchRef.current.mid.y - cam.y) * (newZoom / cam.zoom) + dyMid,
           zoom: newZoom
         });
+
         pinchRef.current = next;
       }
+
       return;
     }
 
@@ -483,51 +547,54 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     }
 
     if (!isPointerDown || !startPoint) return;
+
     setCurrentPoint(canvasPt);
     const dx = canvasPt.x - startPoint.x;
     const dy = canvasPt.y - startPoint.y;
 
-    // Move selected elements cleanly from original snapshot
+    // Move selected elements from their original drag snapshot
     if (currentTool === 'select' && dragOriginRef.current.size > 0 && !activeHandle) {
       didTransformRef.current = true;
       const updated = elements.map((el) => {
         const orig = dragOriginRef.current.get(el.id);
         return orig ? translateElement(orig, dx, dy) : el;
       });
+
       onUpdateElements(updated);
       return;
     }
 
-    // Resize shapes
+    // Resize selected shapes via handle
     if (currentTool === 'select' && activeHandle && dragOriginRef.current.size > 0) {
       didTransformRef.current = true;
-      const now = Date.now();
       const updated = elements.map((el) => {
         const orig = dragOriginRef.current.get(el.id);
-        if (!orig || (orig.type !== 'rectangle' && orig.type !== 'ellipse')) return el;
-        let { x, y, width, height } = orig;
-        if (activeHandle.includes('r')) width = Math.max(10, canvasPt.x - x);
-        if (activeHandle.includes('b')) height = Math.max(10, canvasPt.y - y);
-        if (activeHandle.includes('l')) {
-          const right = x + width;
-          x = Math.min(canvasPt.x, right - 10);
-          width = right - x;
+        if (!orig || (orig.type !== 'rectangle' && orig.type !== 'ellipse')) {
+          return el;
         }
-        if (activeHandle.includes('t')) {
-          const bottom = y + height;
-          y = Math.min(canvasPt.y, bottom - 10);
-          height = bottom - y;
-        }
-        return { ...orig, x, y, width, height, updatedAt: now };
+        return resizeShapeElement(orig, activeHandle, canvasPt);
       });
+
       onUpdateElements(updated);
       return;
     }
 
     if (currentDrawing?.type === 'stroke') {
-      const updated = { ...currentDrawing, points: [...currentDrawing.points, canvasPt], updatedAt: Date.now() };
+      const updated = {
+        ...currentDrawing,
+        points: [...currentDrawing.points, canvasPt],
+        updatedAt: Date.now()
+      };
+
       setCurrentDrawing(updated);
-      socketService.emitDrawStream(roomId, updated.id, canvasPt, updated.color, updated.width, updated.isHighlighter);
+      socketService.emitDrawStream(
+        roomId,
+        updated.id,
+        canvasPt,
+        updated.color,
+        updated.width,
+        updated.isHighlighter
+      );
     } else if (currentDrawing && (currentDrawing.type === 'rectangle' || currentDrawing.type === 'ellipse')) {
       setCurrentDrawing({
         ...currentDrawing,
@@ -536,12 +603,43 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         updatedAt: Date.now()
       });
     } else if (currentDrawing && (currentDrawing.type === 'line' || currentDrawing.type === 'arrow')) {
-      setCurrentDrawing({ ...currentDrawing, x2: canvasPt.x, y2: canvasPt.y, updatedAt: Date.now() });
+      setCurrentDrawing({
+        ...currentDrawing,
+        x2: canvasPt.x,
+        y2: canvasPt.y,
+        updatedAt: Date.now()
+      });
     }
+  };
+
+  const commitDrawing = (drawing: WhiteboardElement) => {
+    let finalEl = drawing;
+
+    if (finalEl.type === 'rectangle' || finalEl.type === 'ellipse') {
+      const x = finalEl.width < 0 ? finalEl.x + finalEl.width : finalEl.x;
+      const y = finalEl.height < 0 ? finalEl.y + finalEl.height : finalEl.y;
+      const width = Math.abs(finalEl.width);
+      const height = Math.abs(finalEl.height);
+
+      if (width < 3 && height < 3) {
+        return;
+      }
+
+      finalEl = { ...finalEl, x, y, width, height };
+    }
+
+    if (finalEl.type === 'stroke') {
+      socketService.emitDrawStreamEnd(roomId, finalEl);
+    } else {
+      socketService.emitDrawElement(roomId, finalEl);
+    }
+
+    onAddElement(finalEl);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     activePointersRef.current.delete(e.pointerId);
+
     if (activePointersRef.current.size < 2) {
       pinchRef.current = null;
     }
@@ -558,6 +656,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     }
 
     if (!isPointerDown) return;
+
     setIsPointerDown(false);
     setActiveHandle(null);
 
@@ -565,43 +664,32 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       didTransformRef.current = false;
       onCommitHistory();
     }
+
     dragOriginRef.current = new Map();
 
+    // Finalize marquee selection box
     if (currentTool === 'select' && startPoint && currentPoint && !activeHandle) {
       const minX = Math.min(startPoint.x, currentPoint.x);
       const maxX = Math.max(startPoint.x, currentPoint.x);
       const minY = Math.min(startPoint.y, currentPoint.y);
       const maxY = Math.max(startPoint.y, currentPoint.y);
+
       if (Math.abs(maxX - minX) > 5 || Math.abs(maxY - minY) > 5) {
         const enclosed = new Set<string>();
+
         for (const el of elements) {
           const b = getElementBounds(el);
           if (b.x >= minX && b.x + b.width <= maxX && b.y >= minY && b.y + b.height <= maxY) {
             enclosed.add(el.id);
           }
         }
+
         onSelectElements(enclosed);
       }
     }
 
     if (currentDrawing) {
-      let finalEl = currentDrawing;
-      if (finalEl.type === 'rectangle' || finalEl.type === 'ellipse') {
-        const x = finalEl.width < 0 ? finalEl.x + finalEl.width : finalEl.x;
-        const y = finalEl.height < 0 ? finalEl.y + finalEl.height : finalEl.y;
-        const width = Math.abs(finalEl.width);
-        const height = Math.abs(finalEl.height);
-        if (width < 3 && height < 3) {
-          setCurrentDrawing(null);
-          return;
-        }
-        finalEl = { ...finalEl, x, y, width, height };
-      }
-
-      if (finalEl.type === 'stroke') socketService.emitDrawStreamEnd(roomId, finalEl);
-      else socketService.emitDrawElement(roomId, finalEl);
-
-      onAddElement(finalEl);
+      commitDrawing(currentDrawing);
       setCurrentDrawing(null);
     }
 
@@ -613,6 +701,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const canvasPt = screenToCanvas(e.clientX - rect.left, e.clientY - rect.top, camera);
     const hit = [...elements].reverse().find((el) => el.type === 'text' && isPointInElement(canvasPt, el));
+
     if (hit && hit.type === 'text') {
       setEditingText({
         id: hit.id,
@@ -625,23 +714,19 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     }
   };
 
-  const cursorClass =
-    isPanning || isSpacePressed || currentTool === 'pan'
-      ? isPointerDown || isPanning
-        ? 'cursor-grabbing-custom'
-        : 'cursor-grab-custom'
-      : currentTool === 'select'
-      ? activeHandle
-        ? 'cursor-nwse-resize'
-        : 'cursor-default'
-      : currentTool === 'text'
-      ? 'cursor-text'
-      : currentTool === 'eraser'
-      ? 'cursor-pointer'
-      : 'cursor-crosshair-custom';
+  const cursorClass = getCanvasCursor(
+    isPanning,
+    isSpacePressed,
+    isPointerDown,
+    currentTool,
+    activeHandle
+  );
 
   return (
-    <div className="relative w-full h-full overflow-hidden select-none touch-none" style={{ touchAction: 'none' }}>
+    <div
+      className="relative w-full h-full overflow-hidden select-none touch-none"
+      style={{ touchAction: 'none' }}
+    >
       <canvas
         ref={canvasRef}
         className={`w-full h-full block ${cursorClass}`}
@@ -679,6 +764,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             rows={Math.max(editingText.text.split('\n').length, 1)}
             placeholder="Type text..."
           />
+
           <div className="flex justify-end items-center gap-2 mt-1 font-mono-riso text-[10px]">
             <span className="text-[#6B675E]">CTRL+ENTER</span>
             <button
