@@ -14,7 +14,6 @@ export type ToolType =
   | 'line'
   | 'arrow'
   | 'text'
-  | 'sticky'
   | 'laser';
 
 export interface BaseElement {
@@ -69,24 +68,11 @@ export interface TextElement extends BaseElement {
   italic?: boolean;
 }
 
-export interface StickyElement extends BaseElement {
-  type: 'sticky';
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  text: string;
-  color: string; // sticky note background
-  textColor: string;
-  fontSize?: number;
-}
-
 export type WhiteboardElement =
   | StrokeElement
   | ShapeElement
   | LineElement
-  | TextElement
-  | StickyElement;
+  | TextElement;
 
 export interface Camera {
   x: number;
@@ -111,10 +97,12 @@ export interface RemoteStreamStroke {
 }
 
 export interface LaserTrail {
+  id: string;
   userId: string;
   userName: string;
   color: string;
   points: { point: Point; timestamp: number }[];
+  ended?: boolean;
 }
 
 export interface BoundingBox {

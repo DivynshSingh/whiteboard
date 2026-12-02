@@ -80,14 +80,15 @@ io.on('connection', (socket) => {
             cursor
         });
     });
-    // Laser pointer broadcast
-    socket.on('laser-point', ({ roomId, point }) => {
-        if (!roomId || !currentUser)
+    // Laser pointer broadcast (multiple independent trails per user via trailId)
+    socket.on('laser-point', ({ roomId, trailId, point }) => {
+        if (!roomId || !currentUser || !trailId)
             return;
         socket.to(roomId).emit('remote-laser', {
             userId: currentUser.id,
             userName: currentUser.name,
             color: currentUser.color,
+            trailId,
             point
         });
     });

@@ -1,29 +1,58 @@
 @import "tailwindcss";
 
+:root {
+  --riso-bg: #F4F1EA;
+  --riso-ink: #181816;
+  --bauhaus-red: #E33E2B;
+  --riso-blue: #1B4965;
+  --bauhaus-yellow: #F4D35E;
+  --riso-terracotta: #C25E38;
+  --riso-surface: #FFFFFF;
+}
+
 @layer base {
   * {
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
   }
-  
-  html, body, #root {
+
+  html,
+  body,
+  #root {
     margin: 0;
     padding: 0;
     width: 100%;
     height: 100%;
-    height: 100dvh; /* dynamic viewport height for mobile browsers */
+    height: 100dvh;
     overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: hidden;
+    overscroll-behavior: none;
+    overscroll-behavior-x: none;
+    overscroll-behavior-y: none;
     position: fixed;
-    top: 0;
-    left: 0;
+    inset: 0;
     user-select: none;
     -webkit-user-select: none;
     touch-action: none;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--riso-bg);
+    color: var(--riso-ink);
+    font-family: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
 }
 
-/* Custom canvas cursor classes */
+.font-mono-riso {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.riso-shadow {
+  box-shadow: 3px 3px 0px #181816;
+}
+
+.riso-shadow-sm {
+  box-shadow: 2px 2px 0px #181816;
+}
+
 .cursor-crosshair-custom {
   cursor: crosshair;
 }
@@ -36,7 +65,6 @@
   cursor: grabbing;
 }
 
-/* Scrollbar tweaks */
 ::-webkit-scrollbar {
   width: 4px;
   height: 4px;
@@ -45,9 +73,8 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(156, 163, 175, 0.4);
-  border-radius: 9999px;
+  background: rgba(24, 24, 22, 0.25);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(156, 163, 175, 0.7);
+  background: rgba(24, 24, 22, 0.5);
 }

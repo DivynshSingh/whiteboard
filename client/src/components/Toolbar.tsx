@@ -1,18 +1,19 @@
 import React from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import type { IconSvgElement } from '@hugeicons/react';
 import {
-  MousePointer,
-  Hand,
-  Pencil,
-  Highlighter,
-  Square,
-  Circle,
-  MoveRight,
-  Minus,
-  Type,
-  StickyNote,
-  Flame,
-  Eraser
-} from 'lucide-react';
+  Cursor02Icon,
+  HandIcon,
+  PencilEdit01Icon,
+  HighlighterIcon,
+  EraserIcon,
+  SquareIcon,
+  CircleIcon,
+  ArrowRight02Icon,
+  SlashIcon,
+  TextIcon,
+  MagicWand01Icon
+} from '@hugeicons/core-free-icons';
 import { ToolType } from '../types';
 
 interface ToolbarProps {
@@ -20,58 +21,43 @@ interface ToolbarProps {
   onSelectTool: (tool: ToolType) => void;
 }
 
-interface ToolConfig {
-  id: ToolType;
-  label: string;
-  icon: React.ComponentType<{ size: number; className?: string }>;
-  shortcut: string;
-}
+const TOOLS: { id: ToolType; label: string; key: string; icon: IconSvgElement }[] = [
+  { id: 'select', label: 'Select', key: 'V', icon: Cursor02Icon },
+  { id: 'pan', label: 'Pan', key: 'H', icon: HandIcon },
+  { id: 'pen', label: 'Pen', key: 'P', icon: PencilEdit01Icon },
+  { id: 'highlighter', label: 'Marker', key: 'Shift+P', icon: HighlighterIcon },
+  { id: 'eraser', label: 'Eraser', key: 'E', icon: EraserIcon },
+  { id: 'rectangle', label: 'Box', key: 'R', icon: SquareIcon },
+  { id: 'ellipse', label: 'Circle', key: 'O', icon: CircleIcon },
+  { id: 'arrow', label: 'Arrow', key: 'A', icon: ArrowRight02Icon },
+  { id: 'line', label: 'Line', key: 'L', icon: SlashIcon },
+  { id: 'text', label: 'Text', key: 'T', icon: TextIcon },
+  { id: 'laser', label: 'Laser', key: 'K', icon: MagicWand01Icon }
+];
 
 export const Toolbar: React.FC<ToolbarProps> = ({ currentTool, onSelectTool }) => {
-  const tools: ToolConfig[] = [
-    { id: 'select', label: 'Select / Move', icon: MousePointer, shortcut: 'V' },
-    { id: 'pan', label: 'Hand / Pan', icon: Hand, shortcut: 'H' },
-    { id: 'pen', label: 'Pen', icon: Pencil, shortcut: 'P' },
-    { id: 'highlighter', label: 'Highlighter', icon: Highlighter, shortcut: 'Shift+P' },
-    { id: 'eraser', label: 'Eraser', icon: Eraser, shortcut: 'E' },
-    { id: 'rectangle', label: 'Rectangle', icon: Square, shortcut: 'R' },
-    { id: 'ellipse', label: 'Ellipse', icon: Circle, shortcut: 'O' },
-    { id: 'arrow', label: 'Arrow', icon: MoveRight, shortcut: 'A' },
-    { id: 'line', label: 'Line', icon: Minus, shortcut: 'L' },
-    { id: 'text', label: 'Text', icon: Type, shortcut: 'T' },
-    { id: 'sticky', label: 'Sticky Note', icon: StickyNote, shortcut: 'S' },
-    { id: 'laser', label: 'Laser Pointer', icon: Flame, shortcut: 'K' }
-  ];
-
   return (
-    <div className="absolute top-14 sm:top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 sm:gap-1 bg-white/95 backdrop-blur-md px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-2xl shadow-lg border border-slate-200/80 max-w-[96vw] overflow-x-auto">
-      {tools.map((tool, index) => {
-        const Icon = tool.icon;
-        const isActive = currentTool === tool.id;
-
-        // Group separators
-        const showSeparator = index === 1 || index === 4 || index === 8 || index === 10;
-
+    <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex items-center bg-[#F4F1EA] border-2 border-[#181816] riso-shadow max-w-[96vw] overflow-x-auto">
+      {TOOLS.map((tool, i) => {
+        const active = currentTool === tool.id;
         return (
-          <React.Fragment key={tool.id}>
-            <button
-              onClick={() => onSelectTool(tool.id)}
-              className={`relative p-2 rounded-xl transition-all duration-150 flex items-center justify-center group ${
-                isActive
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20 scale-105'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:scale-95'
-              }`}
-              title={`${tool.label} (${tool.shortcut})`}
-            >
-              <Icon size={18} />
-              
-              {/* Tooltip on hover */}
-              <div className="absolute -bottom-8 left-1/2 -translate-x-1/2 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900 text-white text-[10px] font-medium py-1 px-2 rounded-md whitespace-nowrap shadow-md z-40">
-                {tool.label} <span className="text-slate-400 font-mono">({tool.shortcut})</span>
-              </div>
-            </button>
-            {showSeparator && <div className="h-5 w-px bg-slate-200 mx-0.5" />}
-          </React.Fragment>
+          <button
+            key={tool.id}
+            onClick={() => onSelectTool(tool.id)}
+            className={`px-2 sm:px-2.5 py-1.5 flex items-center gap-1 font-mono-riso text-[10px] font-bold whitespace-nowrap transition-colors ${
+              i > 0 ? 'border-l-2 border-[#181816]' : ''
+            } ${
+              active
+                ? 'bg-[#E33E2B] text-white'
+                : 'bg-[#F4F1EA] text-[#181816] hover:bg-[#F4D35E]'
+            }`}
+            title={`${tool.label} (${tool.key})`}
+          >
+            <HugeiconsIcon icon={tool.icon} size={16} strokeWidth={2} />
+            <span className={`hidden md:inline text-[9px] ${active ? 'text-[#F4D35E]' : 'text-[#6B675E]'}`}>
+              {tool.key === 'Shift+P' ? '⇧P' : tool.key}
+            </span>
+          </button>
         );
       })}
     </div>

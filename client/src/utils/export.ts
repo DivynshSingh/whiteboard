@@ -5,7 +5,7 @@ import { drawElement } from './renderer';
 export function exportToPNG(
   elements: WhiteboardElement[],
   fileName = 'whiteboard-export.png',
-  backgroundColor: string | null = '#ffffff'
+  backgroundColor: string | null = '#F4F1EA'
 ) {
   if (elements.length === 0) {
     alert('Canvas is empty. Draw something before exporting!');

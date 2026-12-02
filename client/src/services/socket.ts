@@ -14,21 +14,10 @@ class SocketService {
 
   connect() {
     if (!this.socket) {
-      const url = this.getServerUrl();
-      console.log('Connecting to whiteboard server at:', url);
-
-      this.socket = io(url, {
+      this.socket = io(this.getServerUrl(), {
         transports: ['websocket', 'polling'],
         reconnectionAttempts: 10,
         reconnectionDelay: 1000
-      });
-
-      this.socket.on('connect', () => {
-        console.log('Connected to whiteboard server, id:', this.socket?.id);
-      });
-
-      this.socket.on('connect_error', (err) => {
-        console.warn('Socket connection error:', err.message);
       });
     }
     return this.socket;
@@ -39,21 +28,15 @@ class SocketService {
   }
 
   joinRoom(roomId: string, user: User) {
-    if (this.socket) {
-      this.socket.emit('join-room', { roomId, user });
-    }
+    this.socket?.emit('join-room', { roomId, user });
   }
 
   emitCursor(roomId: string, cursor: Point | null) {
-    if (this.socket) {
-      this.socket.emit('cursor-move', { roomId, cursor });
-    }
+    this.socket?.emit('cursor-move', { roomId, cursor });
   }
 
-  emitLaser(roomId: string, point: Point | null) {
-    if (this.socket) {
-      this.socket.emit('laser-point', { roomId, point });
-    }
+  emitLaser(roomId: string, trailId: string, point: Point | null) {
+    this.socket?.emit('laser-point', { roomId, trailId, point });
   }
 
   emitDrawStream(
@@ -64,45 +47,31 @@ class SocketService {
     width: number,
     isHighlighter?: boolean
   ) {
-    if (this.socket) {
-      this.socket.emit('draw-stream', { roomId, strokeId, point, color, width, isHighlighter });
-    }
+    this.socket?.emit('draw-stream', { roomId, strokeId, point, color, width, isHighlighter });
   }
 
   emitDrawStreamEnd(roomId: string, element: WhiteboardElement) {
-    if (this.socket) {
-      this.socket.emit('draw-stream-end', { roomId, element });
-    }
+    this.socket?.emit('draw-stream-end', { roomId, element });
   }
 
   emitDrawElement(roomId: string, element: WhiteboardElement) {
-    if (this.socket) {
-      this.socket.emit('draw-element', { roomId, element });
-    }
+    this.socket?.emit('draw-element', { roomId, element });
   }
 
   emitUpdateElements(roomId: string, elements: WhiteboardElement[]) {
-    if (this.socket) {
-      this.socket.emit('update-elements', { roomId, elements });
-    }
+    this.socket?.emit('update-elements', { roomId, elements });
   }
 
   emitDeleteElements(roomId: string, elementIds: string[]) {
-    if (this.socket) {
-      this.socket.emit('delete-elements', { roomId, elementIds });
-    }
+    this.socket?.emit('delete-elements', { roomId, elementIds });
   }
 
   emitClearCanvas(roomId: string) {
-    if (this.socket) {
-      this.socket.emit('clear-canvas', { roomId });
-    }
+    this.socket?.emit('clear-canvas', { roomId });
   }
 
   emitSyncElements(roomId: string, elements: WhiteboardElement[]) {
-    if (this.socket) {
-      this.socket.emit('sync-elements', { roomId, elements });
-    }
+    this.socket?.emit('sync-elements', { roomId, elements });
   }
 
   disconnect() {

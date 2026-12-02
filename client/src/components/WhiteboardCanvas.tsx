@@ -1,14 +1,11 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import {
   Camera,
   Point,
   ToolType,
   WhiteboardElement,
   StrokeElement,
-  ShapeElement,
-  LineElement,
   TextElement,
-  StickyElement,
   User,
   RemoteStreamStroke,
   LaserTrail,
@@ -20,7 +17,8 @@ import {
   isPointInElement,
   getElementBounds,
   getSelectionBounds,
-  getHandleAtPoint
+  getHandleAtPoint,
+  translateElement
 } from '../utils/geometry';
 import {
   renderGrid,
@@ -43,7 +41,6 @@ interface WhiteboardCanvasProps {
   fillColor: string;
   strokeWidth: number;
   strokeStyle: 'solid' | 'dashed' | 'dotted';
-  stickyColor: string;
   fontSize: number;
   isBold: boolean;
   isItalic: boolean;
@@ -53,11 +50,12 @@ interface WhiteboardCanvasProps {
   selectedIds: Set<string>;
   onSelectElements: (ids: Set<string>) => void;
   onAddElement: (element: WhiteboardElement) => void;
-  onUpdateElements: (elements: WhiteboardElement[]) => void;
+  onUpdateElements: (elements: WhiteboardElement[], commit?: boolean) => void;
+  onCommitHistory: () => void;
   onDeleteElements: (ids: string[]) => void;
   remoteStreams: Map<string, RemoteStreamStroke>;
-  laserTrails: LaserTrail[];
-  onAddLaserPoint: (point: Point) => void;
+  laserTrails: Map<string, LaserTrail[]>;
+  onAddLaserPoint: (trailId: string, point: Point) => void;
 }
 
 export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
@@ -69,7 +67,6 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   fillColor,
   strokeWidth,
   strokeStyle,
-  stickyColor,
   fontSize,
   isBold,
   isItalic,
@@ -80,141 +77,148 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   onSelectElements,
   onAddElement,
   onUpdateElements,
+  onCommitHistory,
   onDeleteElements,
   remoteStreams,
   laserTrails,
   onAddLaserPoint
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cameraRef = useRef(camera);
+  useEffect(() => {
+    cameraRef.current = camera;
+  }, [camera]);
 
-  // Interaction State
+  // Pointer & pinch tracking
+  const activePointersRef = useRef<Map<number, Point>>(new Map());
+  const pinchRef = useRef<{ dist: number; mid: Point } | null>(null);
+  const activeLaserIdRef = useRef<string | null>(null);
+  const dragOriginRef = useRef<Map<string, WhiteboardElement>>(new Map());
+  const didTransformRef = useRef(false);
+
   const [isPointerDown, setIsPointerDown] = useState(false);
   const [startPoint, setStartPoint] = useState<Point | null>(null);
   const [currentPoint, setCurrentPoint] = useState<Point | null>(null);
   const [activeHandle, setActiveHandle] = useState<ResizeHandle | null>(null);
   const [isPanning, setIsPanning] = useState(false);
-  const [panStart, setPanStart] = useState<{ x: number; y: number } | null>(null);
+  const [panStart, setPanStart] = useState<Point | null>(null);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
-
-  // In-progress drawing element (preview)
   const [currentDrawing, setCurrentDrawing] = useState<WhiteboardElement | null>(null);
-
-  // In-line Text & Sticky Editing State
-  const [editingTextElement, setEditingTextElement] = useState<{
+  const [editingText, setEditingText] = useState<{
     id?: string;
-    type: 'text' | 'sticky';
-    canvasX: number;
-    canvasY: number;
+    x: number;
+    y: number;
     text: string;
-    width?: number;
-    height?: number;
-    color?: string;
-    fontSize?: number;
+    color: string;
+    fontSize: number;
   } | null>(null);
 
-  // Dragging selection
-  const [initialDragPositions, setInitialDragPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
-
-  // Handle keyboard shortcuts (Space for temporary pan, Delete for remove, etc.)
+  // Spacebar pan & Delete shortcut
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if typing in text input/area
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
-        return;
-      }
-
-      if (e.code === 'Space' && !e.repeat) {
-        setIsSpacePressed(true);
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedIds.size > 0) {
-          e.preventDefault();
-          onDeleteElements(Array.from(selectedIds));
-        }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+      if (e.code === 'Space' && !e.repeat) setIsSpacePressed(true);
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
+        e.preventDefault();
+        onDeleteElements(Array.from(selectedIds));
       }
     };
-
-    const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        setIsSpacePressed(false);
-      }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setIsSpacePressed(false);
     };
-
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
     };
   }, [selectedIds, onDeleteElements]);
 
-  // Main Render Loop (using requestAnimationFrame for super smooth 60fps)
+  // Non-passive wheel listener on canvas: prevents browser left-swipe back & page pinch-zoom
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const cam = cameraRef.current;
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      if (e.ctrlKey || e.metaKey) {
+        const factor = e.deltaY < 0 ? 1.06 : 0.94;
+        const newZoom = Math.max(0.1, Math.min(5, cam.zoom * factor));
+        onCameraChange({
+          x: sx - (sx - cam.x) * (newZoom / cam.zoom),
+          y: sy - (sy - cam.y) * (newZoom / cam.zoom),
+          zoom: newZoom
+        });
+      } else {
+        onCameraChange({
+          ...cam,
+          x: cam.x - e.deltaX,
+          y: cam.y - e.deltaY
+        });
+      }
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [onCameraChange]);
+
+  // Render loop
   useEffect(() => {
     let animId: number;
-
     const render = () => {
       const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return;
 
       const dpr = window.devicePixelRatio || 1;
-      const width = canvas.clientWidth;
-      const height = canvas.clientHeight;
-
-      if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
-        canvas.width = width * dpr;
-        canvas.height = height * dpr;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
       }
 
       ctx.save();
       ctx.scale(dpr, dpr);
+      renderGrid(ctx, w, h, camera);
 
-      // 1. Draw Grid
-      renderGrid(ctx, width, height, camera);
-
-      // 2. Apply Camera Matrix for Canvas Objects
       ctx.save();
       ctx.translate(camera.x, camera.y);
       ctx.scale(camera.zoom, camera.zoom);
 
-      // 3. Render Committed Elements
       for (const el of elements) {
-        // Skip rendering if currently being edited in textarea overlay
-        if (editingTextElement && editingTextElement.id === el.id) continue;
+        if (editingText?.id === el.id) continue;
         drawElement(ctx, el);
       }
-
-      // 4. Render Active In-Progress Drawing
-      if (currentDrawing) {
-        drawElement(ctx, currentDrawing);
-      }
-
-      // 5. Render Remote In-Progress Streams
+      if (currentDrawing) drawElement(ctx, currentDrawing);
       drawRemoteStreamStrokes(ctx, remoteStreams);
 
-      // 6. Render Selection Box & Transform Handles
       if (selectedIds.size > 0) {
-        const selectedEls = elements.filter(el => selectedIds.has(el.id));
-        drawSelectionBox(ctx, selectedEls, camera);
+        drawSelectionBox(ctx, elements.filter((el) => selectedIds.has(el.id)), camera);
       }
-
-      // 7. Render Selection Marquee Box
-      if (currentTool === 'select' && isPointerDown && !activeHandle && initialDragPositions.size === 0 && startPoint && currentPoint) {
+      if (
+        currentTool === 'select' &&
+        isPointerDown &&
+        !activeHandle &&
+        dragOriginRef.current.size === 0 &&
+        startPoint &&
+        currentPoint
+      ) {
         drawMarquee(ctx, startPoint, currentPoint, camera);
       }
 
-      // 8. Render Laser Trails
       drawLaserTrails(ctx, laserTrails, Date.now());
-
-      // 9. Render Remote Cursors
       drawRemoteCursors(ctx, users, currentUser.id, camera);
 
-      ctx.restore(); // Undo camera matrix
-      ctx.restore(); // Undo dpr scale
-
+      ctx.restore();
+      ctx.restore();
       animId = requestAnimationFrame(render);
     };
-
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
   }, [
@@ -226,156 +230,156 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     currentTool,
     isPointerDown,
     activeHandle,
-    initialDragPositions,
     startPoint,
     currentPoint,
     laserTrails,
     users,
-    currentUser,
-    editingTextElement
+    currentUser.id,
+    editingText
   ]);
 
-  // Pointer Down Handler
+  const commitEditingText = () => {
+    if (!editingText) return;
+    const trimmed = editingText.text.trim();
+    if (editingText.id) {
+      if (!trimmed) {
+        onDeleteElements([editingText.id]);
+      } else {
+        const updated = elements.map((el) =>
+          el.id === editingText.id && el.type === 'text'
+            ? { ...el, text: editingText.text, updatedAt: Date.now() }
+            : el
+        );
+        onUpdateElements(updated, true);
+      }
+    } else if (trimmed) {
+      const newEl: TextElement = {
+        id: generateId(),
+        creatorId: currentUser.id,
+        type: 'text',
+        x: editingText.x,
+        y: editingText.y,
+        text: editingText.text,
+        fontSize: editingText.fontSize,
+        fontFamily: '"Space Grotesk", sans-serif',
+        color: editingText.color,
+        bold: isBold,
+        italic: isItalic,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+      onAddElement(newEl);
+      socketService.emitDrawElement(roomId, newEl);
+    }
+    setEditingText(null);
+  };
+
+  const getPinchState = () => {
+    const pts = Array.from(activePointersRef.current.values());
+    if (pts.length < 2) return null;
+    const [a, b] = pts;
+    return {
+      dist: Math.hypot(b.x - a.x, b.y - a.y),
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+    };
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    // If text editor is active, commit it first
-    if (editingTextElement) {
+    if (editingText) {
       commitEditingText();
       return;
     }
 
     const rect = e.currentTarget.getBoundingClientRect();
-    const screenX = e.clientX - rect.left;
-    const screenY = e.clientY - rect.top;
-    const canvasPt = screenToCanvas(screenX, screenY, camera);
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
 
-    // Pan with spacebar or middle mouse button
-    if (isSpacePressed || e.button === 1 || currentTool === 'pan') {
-      setIsPanning(true);
-      setPanStart({ x: screenX - camera.x, y: screenY - camera.y });
+    // Enter two-finger pinch mode on touch devices
+    if (activePointersRef.current.size === 2) {
+      pinchRef.current = getPinchState();
+      setIsPointerDown(false);
+      setCurrentDrawing(null);
+      setIsPanning(false);
+      activeLaserIdRef.current = null;
       return;
     }
 
-    // Left click only for drawing/selecting
+    const canvasPt = screenToCanvas(sx, sy, camera);
+
+    if (isSpacePressed || e.button === 1 || currentTool === 'pan') {
+      setIsPanning(true);
+      setPanStart({ x: sx - camera.x, y: sy - camera.y });
+      return;
+    }
+
     if (e.button !== 0) return;
 
     setIsPointerDown(true);
     setStartPoint(canvasPt);
     setCurrentPoint(canvasPt);
-
-    // Broadcast cursor position
     socketService.emitCursor(roomId, canvasPt);
 
-    // Tool: Laser Pointer
     if (currentTool === 'laser') {
-      onAddLaserPoint(canvasPt);
-      socketService.emitLaser(roomId, canvasPt);
+      const trailId = generateId();
+      activeLaserIdRef.current = trailId;
+      onAddLaserPoint(trailId, canvasPt);
+      socketService.emitLaser(roomId, trailId, canvasPt);
       return;
     }
 
-    // Tool: Eraser
     if (currentTool === 'eraser') {
-      // Find element under cursor
-      const hit = elements.slice().reverse().find(el => isPointInElement(canvasPt, el));
-      if (hit) {
-        onDeleteElements([hit.id]);
-      }
+      const hit = [...elements].reverse().find((el) => isPointInElement(canvasPt, el));
+      if (hit) onDeleteElements([hit.id]);
       return;
     }
 
-    // Tool: Sticky Note
-    if (currentTool === 'sticky') {
-      const id = generateId();
-      setEditingTextElement({
-        type: 'sticky',
-        canvasX: canvasPt.x - 80,
-        canvasY: canvasPt.y - 80,
-        text: '',
-        width: 160,
-        height: 160,
-        color: stickyColor,
-        fontSize: 16
-      });
-      return;
-    }
-
-    // Tool: Text
     if (currentTool === 'text') {
-      setEditingTextElement({
-        type: 'text',
-        canvasX: canvasPt.x,
-        canvasY: canvasPt.y,
+      setEditingText({
+        x: canvasPt.x,
+        y: canvasPt.y,
         text: '',
         color: strokeColor,
-        fontSize: fontSize
+        fontSize
       });
       return;
     }
 
-    // Tool: Select / Move / Resize
     if (currentTool === 'select') {
-      // 1. Check if clicking on a resize handle of existing selection
-      const selectedEls = elements.filter(el => selectedIds.has(el.id));
-      const selectionBbox = getSelectionBounds(selectedEls);
-      if (selectionBbox) {
-        const handle = getHandleAtPoint(canvasPt, selectionBbox, camera.zoom);
-        if (handle) {
-          setActiveHandle(handle);
-          return;
-        }
+      const selectedEls = elements.filter((el) => selectedIds.has(el.id));
+      const bbox = getSelectionBounds(selectedEls);
+      const handle = bbox ? getHandleAtPoint(canvasPt, bbox, camera.zoom) : null;
+      if (handle) {
+        setActiveHandle(handle);
+        dragOriginRef.current = new Map(selectedEls.map((el) => [el.id, el]));
+        didTransformRef.current = false;
+        return;
       }
 
-      // 2. Check if clicking an element
-      const hitElement = elements.slice().reverse().find(el => isPointInElement(canvasPt, el));
-
-      if (hitElement) {
-        let newSelectedIds: Set<string>;
+      const hit = [...elements].reverse().find((el) => isPointInElement(canvasPt, el));
+      if (hit) {
+        const nextIds = new Set(e.shiftKey ? selectedIds : selectedIds.has(hit.id) ? selectedIds : [hit.id]);
         if (e.shiftKey) {
-          newSelectedIds = new Set(selectedIds);
-          if (newSelectedIds.has(hitElement.id)) {
-            newSelectedIds.delete(hitElement.id);
-          } else {
-            newSelectedIds.add(hitElement.id);
-          }
-        } else {
-          if (!selectedIds.has(hitElement.id)) {
-            newSelectedIds = new Set([hitElement.id]);
-          } else {
-            newSelectedIds = new Set(selectedIds);
-          }
+          if (nextIds.has(hit.id)) nextIds.delete(hit.id);
+          else nextIds.add(hit.id);
         }
-
-        onSelectElements(newSelectedIds);
-
-        // Record initial drag positions for moving
-        const posMap = new Map<string, { x: number; y: number }>();
-        for (const el of elements) {
-          if (newSelectedIds.has(el.id)) {
-            if ('x' in el && 'y' in el) {
-              posMap.set(el.id, { x: el.x, y: el.y });
-            } else if (el.type === 'stroke') {
-              posMap.set(el.id, { x: el.points[0]?.x || 0, y: el.points[0]?.y || 0 });
-            } else if (el.type === 'line' || el.type === 'arrow') {
-              posMap.set(el.id, { x: el.x1, y: el.y1 });
-            }
-          }
-        }
-        setInitialDragPositions(posMap);
+        onSelectElements(nextIds);
+        dragOriginRef.current = new Map(
+          elements.filter((el) => nextIds.has(el.id)).map((el) => [el.id, el])
+        );
+        didTransformRef.current = false;
       } else {
-        // Clicked empty canvas: clear selection if not shift-clicking
-        if (!e.shiftKey) {
-          onSelectElements(new Set());
-        }
-        setInitialDragPositions(new Map());
+        if (!e.shiftKey) onSelectElements(new Set());
+        dragOriginRef.current = new Map();
       }
       return;
     }
 
-    // Tool: Pen or Highlighter
     if (currentTool === 'pen' || currentTool === 'highlighter') {
       const strokeId = generateId();
       const isHighlighter = currentTool === 'highlighter';
       const width = isHighlighter ? strokeWidth * 3 : strokeWidth;
-      const newStroke: StrokeElement = {
+      const stroke: StrokeElement = {
         id: strokeId,
         creatorId: currentUser.id,
         type: 'stroke',
@@ -387,17 +391,16 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         createdAt: Date.now(),
         updatedAt: Date.now()
       };
-      setCurrentDrawing(newStroke);
+      setCurrentDrawing(stroke);
       socketService.emitDrawStream(roomId, strokeId, canvasPt, strokeColor, width, isHighlighter);
       return;
     }
 
-    // Tool: Shapes (Rectangle, Ellipse, Line, Arrow)
-    if (['rectangle', 'ellipse'].includes(currentTool)) {
-      const shape: ShapeElement = {
+    if (currentTool === 'rectangle' || currentTool === 'ellipse') {
+      setCurrentDrawing({
         id: generateId(),
         creatorId: currentUser.id,
-        type: currentTool as 'rectangle' | 'ellipse',
+        type: currentTool,
         x: canvasPt.x,
         y: canvasPt.y,
         width: 0,
@@ -406,19 +409,17 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         fill: fillColor,
         strokeWidth,
         strokeStyle,
-        borderRadius: 8,
         createdAt: Date.now(),
         updatedAt: Date.now()
-      };
-      setCurrentDrawing(shape);
+      });
       return;
     }
 
-    if (['line', 'arrow'].includes(currentTool)) {
-      const line: LineElement = {
+    if (currentTool === 'line' || currentTool === 'arrow') {
+      setCurrentDrawing({
         id: generateId(),
         creatorId: currentUser.id,
-        type: currentTool as 'line' | 'arrow',
+        type: currentTool,
         x1: canvasPt.x,
         y1: canvasPt.y,
         x2: canvasPt.x,
@@ -428,170 +429,128 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         strokeStyle,
         createdAt: Date.now(),
         updatedAt: Date.now()
-      };
-      setCurrentDrawing(line);
-      return;
+      });
     }
   };
 
-  // Pointer Move Handler
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const screenX = e.clientX - rect.left;
-    const screenY = e.clientY - rect.top;
-    const canvasPt = screenToCanvas(screenX, screenY, camera);
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
 
-    // Pan move
-    if (isPanning && panStart) {
-      onCameraChange({
-        ...camera,
-        x: screenX - panStart.x,
-        y: screenY - panStart.y
-      });
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
+    }
+
+    // Two-finger pinch zoom & pan ONLY on canvas
+    if (activePointersRef.current.size === 2 && pinchRef.current) {
+      const next = getPinchState();
+      if (next && pinchRef.current.dist > 0) {
+        const cam = cameraRef.current;
+        const scale = next.dist / pinchRef.current.dist;
+        const newZoom = Math.max(0.1, Math.min(5, cam.zoom * scale));
+        const dxMid = next.mid.x - pinchRef.current.mid.x;
+        const dyMid = next.mid.y - pinchRef.current.mid.y;
+        onCameraChange({
+          x: next.mid.x - (pinchRef.current.mid.x - cam.x) * (newZoom / cam.zoom) + dxMid,
+          y: next.mid.y - (pinchRef.current.mid.y - cam.y) * (newZoom / cam.zoom) + dyMid,
+          zoom: newZoom
+        });
+        pinchRef.current = next;
+      }
       return;
     }
 
-    // Always broadcast cursor position
+    const canvasPt = screenToCanvas(sx, sy, camera);
+
+    if (isPanning && panStart) {
+      onCameraChange({ ...camera, x: sx - panStart.x, y: sy - panStart.y });
+      return;
+    }
+
     socketService.emitCursor(roomId, canvasPt);
 
-    // Tool: Laser Pointer
-    if (currentTool === 'laser' && isPointerDown) {
-      onAddLaserPoint(canvasPt);
-      socketService.emitLaser(roomId, canvasPt);
+    if (currentTool === 'laser' && isPointerDown && activeLaserIdRef.current) {
+      onAddLaserPoint(activeLaserIdRef.current, canvasPt);
+      socketService.emitLaser(roomId, activeLaserIdRef.current, canvasPt);
       return;
     }
 
-    // Tool: Eraser while dragging
     if (currentTool === 'eraser' && isPointerDown) {
-      const hit = elements.slice().reverse().find(el => isPointInElement(canvasPt, el));
-      if (hit) {
-        onDeleteElements([hit.id]);
-      }
+      const hit = [...elements].reverse().find((el) => isPointInElement(canvasPt, el));
+      if (hit) onDeleteElements([hit.id]);
       return;
     }
 
     if (!isPointerDown || !startPoint) return;
     setCurrentPoint(canvasPt);
-
     const dx = canvasPt.x - startPoint.x;
     const dy = canvasPt.y - startPoint.y;
 
-    // Moving selected elements
-    if (currentTool === 'select' && initialDragPositions.size > 0 && !activeHandle) {
-      const updatedElements = elements.map(el => {
-        if (!selectedIds.has(el.id)) return el;
-        const initial = initialDragPositions.get(el.id);
-        if (!initial) return el;
-
-        if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'sticky' || el.type === 'text') {
-          return { ...el, x: initial.x + dx, y: initial.y + dy, updatedAt: Date.now() };
-        } else if (el.type === 'line' || el.type === 'arrow') {
-          const w = el.x2 - el.x1;
-          const h = el.y2 - el.y1;
-          return {
-            ...el,
-            x1: initial.x + dx,
-            y1: initial.y + dy,
-            x2: initial.x + dx + w,
-            y2: initial.y + dy + h,
-            updatedAt: Date.now()
-          };
-        } else if (el.type === 'stroke') {
-          const shiftX = dx;
-          const shiftY = dy;
-          // Store original points in initialDragPositions if needed
-          return {
-            ...el,
-            points: el.points.map(p => ({ x: p.x + (canvasPt.x - (currentPoint?.x || canvasPt.x)), y: p.y + (canvasPt.y - (currentPoint?.y || canvasPt.y)) })),
-            updatedAt: Date.now()
-          };
-        }
-        return el;
-      });
-
-      onUpdateElements(updatedElements);
-      return;
-    }
-
-    // Resizing selected elements via handle
-    if (currentTool === 'select' && activeHandle && selectedIds.size > 0) {
-      const updated = elements.map(el => {
-        if (!selectedIds.has(el.id)) return el;
-        if (el.type === 'rectangle' || el.type === 'ellipse' || el.type === 'sticky') {
-          let { x, y, width, height } = el;
-          if (activeHandle === 'br') {
-            width = Math.max(10, canvasPt.x - x);
-            height = Math.max(10, canvasPt.y - y);
-          } else if (activeHandle === 'bl') {
-            const right = x + width;
-            x = Math.min(canvasPt.x, right - 10);
-            width = right - x;
-            height = Math.max(10, canvasPt.y - y);
-          } else if (activeHandle === 'tr') {
-            const bottom = y + height;
-            y = Math.min(canvasPt.y, bottom - 10);
-            width = Math.max(10, canvasPt.x - x);
-            height = bottom - y;
-          } else if (activeHandle === 'tl') {
-            const right = x + width;
-            const bottom = y + height;
-            x = Math.min(canvasPt.x, right - 10);
-            y = Math.min(canvasPt.y, bottom - 10);
-            width = right - x;
-            height = bottom - y;
-          }
-          return { ...el, x, y, width, height, updatedAt: Date.now() };
-        }
-        return el;
+    // Move selected elements cleanly from original snapshot
+    if (currentTool === 'select' && dragOriginRef.current.size > 0 && !activeHandle) {
+      didTransformRef.current = true;
+      const updated = elements.map((el) => {
+        const orig = dragOriginRef.current.get(el.id);
+        return orig ? translateElement(orig, dx, dy) : el;
       });
       onUpdateElements(updated);
       return;
     }
 
-    // Pen or Highlighter drawing
-    if (currentDrawing && currentDrawing.type === 'stroke') {
-      const updatedStroke: StrokeElement = {
-        ...currentDrawing,
-        points: [...currentDrawing.points, canvasPt],
-        updatedAt: Date.now()
-      };
-      setCurrentDrawing(updatedStroke);
-      socketService.emitDrawStream(
-        roomId,
-        updatedStroke.id,
-        canvasPt,
-        updatedStroke.color,
-        updatedStroke.width,
-        updatedStroke.isHighlighter
-      );
+    // Resize shapes
+    if (currentTool === 'select' && activeHandle && dragOriginRef.current.size > 0) {
+      didTransformRef.current = true;
+      const now = Date.now();
+      const updated = elements.map((el) => {
+        const orig = dragOriginRef.current.get(el.id);
+        if (!orig || (orig.type !== 'rectangle' && orig.type !== 'ellipse')) return el;
+        let { x, y, width, height } = orig;
+        if (activeHandle.includes('r')) width = Math.max(10, canvasPt.x - x);
+        if (activeHandle.includes('b')) height = Math.max(10, canvasPt.y - y);
+        if (activeHandle.includes('l')) {
+          const right = x + width;
+          x = Math.min(canvasPt.x, right - 10);
+          width = right - x;
+        }
+        if (activeHandle.includes('t')) {
+          const bottom = y + height;
+          y = Math.min(canvasPt.y, bottom - 10);
+          height = bottom - y;
+        }
+        return { ...orig, x, y, width, height, updatedAt: now };
+      });
+      onUpdateElements(updated);
       return;
     }
 
-    // Shape drawing
-    if (currentDrawing && (currentDrawing.type === 'rectangle' || currentDrawing.type === 'ellipse')) {
+    if (currentDrawing?.type === 'stroke') {
+      const updated = { ...currentDrawing, points: [...currentDrawing.points, canvasPt], updatedAt: Date.now() };
+      setCurrentDrawing(updated);
+      socketService.emitDrawStream(roomId, updated.id, canvasPt, updated.color, updated.width, updated.isHighlighter);
+    } else if (currentDrawing && (currentDrawing.type === 'rectangle' || currentDrawing.type === 'ellipse')) {
       setCurrentDrawing({
         ...currentDrawing,
         width: canvasPt.x - currentDrawing.x,
         height: canvasPt.y - currentDrawing.y,
         updatedAt: Date.now()
       });
-      return;
-    }
-
-    // Line or Arrow drawing
-    if (currentDrawing && (currentDrawing.type === 'line' || currentDrawing.type === 'arrow')) {
-      setCurrentDrawing({
-        ...currentDrawing,
-        x2: canvasPt.x,
-        y2: canvasPt.y,
-        updatedAt: Date.now()
-      });
-      return;
+    } else if (currentDrawing && (currentDrawing.type === 'line' || currentDrawing.type === 'arrow')) {
+      setCurrentDrawing({ ...currentDrawing, x2: canvasPt.x, y2: canvasPt.y, updatedAt: Date.now() });
     }
   };
 
-  // Pointer Up Handler
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+
+    if (activeLaserIdRef.current) {
+      socketService.emitLaser(roomId, activeLaserIdRef.current, null);
+      activeLaserIdRef.current = null;
+    }
+
     if (isPanning) {
       setIsPanning(false);
       setPanStart(null);
@@ -601,55 +560,48 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     if (!isPointerDown) return;
     setIsPointerDown(false);
     setActiveHandle(null);
-    setInitialDragPositions(new Map());
 
-    // Marquee Selection finalization
-    if (currentTool === 'select' && startPoint && currentPoint && initialDragPositions.size === 0) {
+    if (didTransformRef.current) {
+      didTransformRef.current = false;
+      onCommitHistory();
+    }
+    dragOriginRef.current = new Map();
+
+    if (currentTool === 'select' && startPoint && currentPoint && !activeHandle) {
       const minX = Math.min(startPoint.x, currentPoint.x);
       const maxX = Math.max(startPoint.x, currentPoint.x);
       const minY = Math.min(startPoint.y, currentPoint.y);
       const maxY = Math.max(startPoint.y, currentPoint.y);
-
-      // Only treat as marquee if dragged more than 5px
       if (Math.abs(maxX - minX) > 5 || Math.abs(maxY - minY) > 5) {
-        const enclosedIds = new Set<string>();
+        const enclosed = new Set<string>();
         for (const el of elements) {
           const b = getElementBounds(el);
           if (b.x >= minX && b.x + b.width <= maxX && b.y >= minY && b.y + b.height <= maxY) {
-            enclosedIds.add(el.id);
+            enclosed.add(el.id);
           }
         }
-        onSelectElements(enclosedIds);
+        onSelectElements(enclosed);
       }
     }
 
-    // Finalize Drawing Element
     if (currentDrawing) {
-      let finalElement = currentDrawing;
-
-      // Normalize shapes with negative width/height
-      if (finalElement.type === 'rectangle' || finalElement.type === 'ellipse') {
-        const x = finalElement.width < 0 ? finalElement.x + finalElement.width : finalElement.x;
-        const y = finalElement.height < 0 ? finalElement.y + finalElement.height : finalElement.y;
-        const width = Math.abs(finalElement.width);
-        const height = Math.abs(finalElement.height);
-
-        // Ignore accidental tiny clicks (< 3px)
+      let finalEl = currentDrawing;
+      if (finalEl.type === 'rectangle' || finalEl.type === 'ellipse') {
+        const x = finalEl.width < 0 ? finalEl.x + finalEl.width : finalEl.x;
+        const y = finalEl.height < 0 ? finalEl.y + finalEl.height : finalEl.y;
+        const width = Math.abs(finalEl.width);
+        const height = Math.abs(finalEl.height);
         if (width < 3 && height < 3) {
           setCurrentDrawing(null);
           return;
         }
-
-        finalElement = { ...finalElement, x, y, width, height };
+        finalEl = { ...finalEl, x, y, width, height };
       }
 
-      if (finalElement.type === 'stroke') {
-        socketService.emitDrawStreamEnd(roomId, finalElement);
-      } else {
-        socketService.emitDrawElement(roomId, finalElement);
-      }
+      if (finalEl.type === 'stroke') socketService.emitDrawStreamEnd(roomId, finalEl);
+      else socketService.emitDrawElement(roomId, finalEl);
 
-      onAddElement(finalElement);
+      onAddElement(finalEl);
       setCurrentDrawing(null);
     }
 
@@ -657,227 +609,85 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     setCurrentPoint(null);
   };
 
-  // Zoom centered on mouse pointer (wheel)
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
+  const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const screenX = e.clientX - rect.left;
-    const screenY = e.clientY - rect.top;
-
-    // Trackpad pinch or Ctrl + Wheel zooms
-    if (e.ctrlKey || e.metaKey) {
-      const zoomFactor = e.deltaY < 0 ? 1.05 : 0.95;
-      const newZoom = Math.max(0.1, Math.min(5, camera.zoom * zoomFactor));
-
-      const newCameraX = screenX - (screenX - camera.x) * (newZoom / camera.zoom);
-      const newCameraY = screenY - (screenY - camera.y) * (newZoom / camera.zoom);
-
-      onCameraChange({ x: newCameraX, y: newCameraY, zoom: newZoom });
-    } else {
-      // Normal two-finger scroll or mouse wheel pans
-      onCameraChange({
-        ...camera,
-        x: camera.x - e.deltaX,
-        y: camera.y - e.deltaY
+    const canvasPt = screenToCanvas(e.clientX - rect.left, e.clientY - rect.top, camera);
+    const hit = [...elements].reverse().find((el) => el.type === 'text' && isPointInElement(canvasPt, el));
+    if (hit && hit.type === 'text') {
+      setEditingText({
+        id: hit.id,
+        x: hit.x,
+        y: hit.y,
+        text: hit.text,
+        color: hit.color,
+        fontSize: hit.fontSize
       });
     }
   };
 
-  // Double click to edit sticky note or text
-  const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const canvasPt = screenToCanvas(e.clientX - rect.left, e.clientY - rect.top, camera);
-    const hit = elements.slice().reverse().find(el => isPointInElement(canvasPt, el));
-
-    if (hit && (hit.type === 'text' || hit.type === 'sticky')) {
-      if (hit.type === 'text') {
-        setEditingTextElement({
-          id: hit.id,
-          type: 'text',
-          canvasX: hit.x,
-          canvasY: hit.y,
-          text: hit.text,
-          color: hit.color,
-          fontSize: hit.fontSize
-        });
-      } else if (hit.type === 'sticky') {
-        setEditingTextElement({
-          id: hit.id,
-          type: 'sticky',
-          canvasX: hit.x,
-          canvasY: hit.y,
-          text: hit.text,
-          width: hit.width,
-          height: hit.height,
-          color: hit.color,
-          fontSize: hit.fontSize
-        });
-      }
-    }
-  };
-
-  // Commit text editing overlay
-  const commitEditingText = () => {
-    if (!editingTextElement) return;
-
-    const trimmed = editingTextElement.text.trim();
-
-    if (editingTextElement.id) {
-      // Updating existing element
-      if (!trimmed) {
-        onDeleteElements([editingTextElement.id]);
-      } else {
-        const updated = elements.map(el => {
-          if (el.id !== editingTextElement.id) return el;
-          if (el.type === 'text') {
-            return { ...el, text: editingTextElement.text, updatedAt: Date.now() };
-          } else if (el.type === 'sticky') {
-            return { ...el, text: editingTextElement.text, updatedAt: Date.now() };
-          }
-          return el;
-        });
-        onUpdateElements(updated);
-        socketService.emitUpdateElements(roomId, updated.filter(el => el.id === editingTextElement.id));
-      }
-    } else {
-      // Creating new element
-      if (trimmed) {
-        if (editingTextElement.type === 'text') {
-          const newEl: TextElement = {
-            id: generateId(),
-            creatorId: currentUser.id,
-            type: 'text',
-            x: editingTextElement.canvasX,
-            y: editingTextElement.canvasY,
-            text: editingTextElement.text,
-            fontSize: editingTextElement.fontSize || fontSize,
-            fontFamily: 'sans-serif',
-            color: editingTextElement.color || strokeColor,
-            bold: isBold,
-            italic: isItalic,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          };
-          onAddElement(newEl);
-          socketService.emitDrawElement(roomId, newEl);
-        } else if (editingTextElement.type === 'sticky') {
-          const newEl: StickyElement = {
-            id: generateId(),
-            creatorId: currentUser.id,
-            type: 'sticky',
-            x: editingTextElement.canvasX,
-            y: editingTextElement.canvasY,
-            width: editingTextElement.width || 160,
-            height: editingTextElement.height || 160,
-            text: editingTextElement.text,
-            color: editingTextElement.color || stickyColor,
-            textColor: '#1f2937',
-            fontSize: 16,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          };
-          onAddElement(newEl);
-          socketService.emitDrawElement(roomId, newEl);
-        }
-      }
-    }
-
-    setEditingTextElement(null);
-  };
-
-  // Cursor style based on current tool & hover
-  const getCursorClass = () => {
-    if (isPanning || isSpacePressed) return isPointerDown ? 'cursor-grabbing-custom' : 'cursor-grab-custom';
-    if (currentTool === 'pan') return isPointerDown ? 'cursor-grabbing-custom' : 'cursor-grab-custom';
-    if (currentTool === 'select') return activeHandle ? 'cursor-nwse-resize' : 'cursor-default';
-    if (currentTool === 'text') return 'cursor-text';
-    if (currentTool === 'laser') return 'cursor-crosshair';
-    if (currentTool === 'eraser') return 'cursor-pointer';
-    return 'cursor-crosshair-custom';
-  };
+  const cursorClass =
+    isPanning || isSpacePressed || currentTool === 'pan'
+      ? isPointerDown || isPanning
+        ? 'cursor-grabbing-custom'
+        : 'cursor-grab-custom'
+      : currentTool === 'select'
+      ? activeHandle
+        ? 'cursor-nwse-resize'
+        : 'cursor-default'
+      : currentTool === 'text'
+      ? 'cursor-text'
+      : currentTool === 'eraser'
+      ? 'cursor-pointer'
+      : 'cursor-crosshair-custom';
 
   return (
     <div className="relative w-full h-full overflow-hidden select-none touch-none" style={{ touchAction: 'none' }}>
       <canvas
         ref={canvasRef}
-        className={`w-full h-full block ${getCursorClass()}`}
+        className={`w-full h-full block ${cursorClass}`}
         style={{ touchAction: 'none' }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        onWheel={handleWheel}
         onDoubleClick={handleDoubleClick}
       />
 
-      {/* Floating In-Line Text/Sticky Editor Overlay */}
-      {editingTextElement && (
+      {editingText && (
         <div
-          className="absolute z-30"
+          className="absolute z-30 bg-white border-2 border-[#181816] riso-shadow-sm p-1.5 min-w-[140px]"
           style={{
-            left: `${canvasToScreen(editingTextElement.canvasX, editingTextElement.canvasY, camera).x}px`,
-            top: `${canvasToScreen(editingTextElement.canvasX, editingTextElement.canvasY, camera).y}px`,
-            transformOrigin: 'top left'
+            left: `${canvasToScreen(editingText.x, editingText.y, camera).x}px`,
+            top: `${canvasToScreen(editingText.x, editingText.y, camera).y}px`
           }}
         >
-          {editingTextElement.type === 'sticky' ? (
-            <div
-              className="p-3 rounded-xl shadow-xl flex flex-col border border-black/10"
-              style={{
-                backgroundColor: editingTextElement.color || '#fef08a',
-                width: `${(editingTextElement.width || 160) * camera.zoom}px`,
-                height: `${(editingTextElement.height || 160) * camera.zoom}px`
-              }}
+          <textarea
+            autoFocus
+            value={editingText.text}
+            onChange={(e) => setEditingText({ ...editingText, text: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commitEditingText();
+              if (e.key === 'Escape') setEditingText(null);
+            }}
+            className="w-full bg-transparent resize-none border-none outline-none text-[#181816]"
+            style={{
+              fontSize: `${editingText.fontSize * camera.zoom}px`,
+              color: editingText.color,
+              fontWeight: isBold ? 'bold' : 'normal',
+              fontStyle: isItalic ? 'italic' : 'normal'
+            }}
+            rows={Math.max(editingText.text.split('\n').length, 1)}
+            placeholder="Type text..."
+          />
+          <div className="flex justify-end items-center gap-2 mt-1 font-mono-riso text-[10px]">
+            <span className="text-[#6B675E]">CTRL+ENTER</span>
+            <button
+              onClick={commitEditingText}
+              className="px-2 py-0.5 bg-[#E33E2B] text-white border border-[#181816] font-bold"
             >
-              <textarea
-                autoFocus
-                value={editingTextElement.text}
-                onChange={(e) => setEditingTextElement({ ...editingTextElement, text: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') commitEditingText();
-                }}
-                className="w-full h-full bg-transparent resize-none border-none outline-none text-slate-800 font-sans"
-                style={{ fontSize: `${(editingTextElement.fontSize || 16) * camera.zoom}px`, lineHeight: 1.35 }}
-                placeholder="Type a sticky note..."
-              />
-              <button
-                onClick={commitEditingText}
-                className="self-end px-2 py-0.5 mt-1 bg-black/10 hover:bg-black/20 text-slate-800 rounded text-[10px] font-semibold transition-colors"
-              >
-                Done
-              </button>
-            </div>
-          ) : (
-            <div className="bg-white/95 shadow-md border border-blue-400 rounded-md p-1 min-w-[120px]">
-              <textarea
-                autoFocus
-                value={editingTextElement.text}
-                onChange={(e) => setEditingTextElement({ ...editingTextElement, text: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commitEditingText();
-                  if (e.key === 'Escape') commitEditingText();
-                }}
-                className="w-full bg-transparent resize-none border-none outline-none text-slate-900 font-sans"
-                style={{
-                  fontSize: `${(editingTextElement.fontSize || fontSize) * camera.zoom}px`,
-                  color: editingTextElement.color || strokeColor,
-                  fontWeight: isBold ? 'bold' : 'normal',
-                  fontStyle: isItalic ? 'italic' : 'normal'
-                }}
-                rows={Math.max(editingTextElement.text.split('\n').length, 1)}
-                placeholder="Type text..."
-              />
-              <div className="flex justify-end gap-1 mt-1 text-[10px] text-slate-500">
-                <span>Ctrl+Enter to finish</span>
-                <button
-                  onClick={commitEditingText}
-                  className="px-2 py-0.5 bg-blue-600 text-white rounded font-medium hover:bg-blue-700"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-          )}
+              DONE
+            </button>
+          </div>
         </div>
       )}
     </div>

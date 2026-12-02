@@ -99,13 +99,14 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Laser pointer broadcast
-  socket.on('laser-point', ({ roomId, point }: { roomId: string; point: Point | null }) => {
-    if (!roomId || !currentUser) return;
+  // Laser pointer broadcast (multiple independent trails per user via trailId)
+  socket.on('laser-point', ({ roomId, trailId, point }: { roomId: string; trailId: string; point: Point | null }) => {
+    if (!roomId || !currentUser || !trailId) return;
     socket.to(roomId).emit('remote-laser', {
       userId: currentUser.id,
       userName: currentUser.name,
       color: currentUser.color,
+      trailId,
       point
     });
   });

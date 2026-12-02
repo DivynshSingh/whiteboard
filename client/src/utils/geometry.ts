@@ -22,25 +22,22 @@ export function pointToLineDistance(p: Point, l1: Point, l2: Point): number {
   const lineLenSq = (l2.x - l1.x) ** 2 + (l2.y - l1.y) ** 2;
   if (lineLenSq === 0) return distance(p, l1);
 
-  let t = ((p.x - l1.x) * (l2.x - l1.x) + (p.y - l1.y) * (l2.y - l1.y)) / lineLenSq;
-  t = Math.max(0, Math.min(1, t));
+  const t = Math.max(
+    0,
+    Math.min(1, ((p.x - l1.x) * (l2.x - l1.x) + (p.y - l1.y) * (l2.y - l1.y)) / lineLenSq)
+  );
 
-  const projection = {
+  return distance(p, {
     x: l1.x + t * (l2.x - l1.x),
     y: l1.y + t * (l2.y - l1.y)
-  };
-
-  return distance(p, projection);
+  });
 }
 
 export function getElementBounds(element: WhiteboardElement): BoundingBox {
   switch (element.type) {
     case 'stroke': {
       if (element.points.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const p of element.points) {
         if (p.x < minX) minX = p.x;
         if (p.y < minY) minY = p.y;
@@ -56,40 +53,39 @@ export function getElementBounds(element: WhiteboardElement): BoundingBox {
       };
     }
     case 'rectangle':
-    case 'ellipse':
-    case 'sticky': {
-      const minX = Math.min(element.x, element.x + element.width);
-      const minY = Math.min(element.y, element.y + element.height);
-      const width = Math.abs(element.width);
-      const height = Math.abs(element.height);
-      return { x: minX, y: minY, width, height };
+    case 'ellipse': {
+      return {
+        x: Math.min(element.x, element.x + element.width),
+        y: Math.min(element.y, element.y + element.height),
+        width: Math.abs(element.width),
+        height: Math.abs(element.height)
+      };
     }
     case 'line':
     case 'arrow': {
-      const minX = Math.min(element.x1, element.x2);
-      const minY = Math.min(element.y1, element.y2);
-      const width = Math.max(Math.abs(element.x2 - element.x1), 8);
-      const height = Math.max(Math.abs(element.y2 - element.y1), 8);
-      return { x: minX, y: minY, width, height };
+      return {
+        x: Math.min(element.x1, element.x2),
+        y: Math.min(element.y1, element.y2),
+        width: Math.max(Math.abs(element.x2 - element.x1), 8),
+        height: Math.max(Math.abs(element.y2 - element.y1), 8)
+      };
     }
     case 'text': {
-      // Estimate text bounding box based on lines & font size
       const lines = element.text.split('\n');
-      const maxLineLen = Math.max(...lines.map(l => l.length), 1);
-      const charWidth = element.fontSize * 0.6;
-      const width = Math.max(maxLineLen * charWidth, 40);
-      const height = Math.max(lines.length * (element.fontSize * 1.3), 24);
-      return { x: element.x, y: element.y, width, height };
+      const maxLineLen = Math.max(...lines.map((l) => l.length), 1);
+      return {
+        x: element.x,
+        y: element.y,
+        width: Math.max(maxLineLen * element.fontSize * 0.6, 40),
+        height: Math.max(lines.length * (element.fontSize * 1.3), 24)
+      };
     }
   }
 }
 
 export function getSelectionBounds(elements: WhiteboardElement[]): BoundingBox | null {
   if (elements.length === 0) return null;
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 
   for (const el of elements) {
     const b = getElementBounds(el);
@@ -99,27 +95,20 @@ export function getSelectionBounds(elements: WhiteboardElement[]): BoundingBox |
     if (b.y + b.height > maxY) maxY = b.y + b.height;
   }
 
-  return {
-    x: minX,
-    y: minY,
-    width: maxX - minX,
-    height: maxY - minY
-  };
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
 export function isPointInElement(point: Point, element: WhiteboardElement, tolerance = 8): boolean {
   switch (element.type) {
-    case 'stroke': {
+    case 'stroke':
       for (let i = 0; i < element.points.length - 1; i++) {
-        const d = pointToLineDistance(point, element.points[i], element.points[i + 1]);
-        if (d <= Math.max(element.width / 2, tolerance)) {
+        if (pointToLineDistance(point, element.points[i], element.points[i + 1]) <= Math.max(element.width / 2, tolerance)) {
           return true;
         }
       }
-      return false;
-    }
+      return element.points.length === 1 && distance(point, element.points[0]) <= Math.max(element.width / 2, tolerance);
     case 'rectangle':
-    case 'sticky': {
+    case 'text': {
       const b = getElementBounds(element);
       return (
         point.x >= b.x - tolerance &&
@@ -135,23 +124,11 @@ export function isPointInElement(point: Point, element: WhiteboardElement, toler
       if (rx === 0 || ry === 0) return false;
       const cx = b.x + rx;
       const cy = b.y + ry;
-      const norm = ((point.x - cx) ** 2) / ((rx + tolerance) ** 2) + ((point.y - cy) ** 2) / ((ry + tolerance) ** 2);
-      return norm <= 1;
+      return ((point.x - cx) ** 2) / ((rx + tolerance) ** 2) + ((point.y - cy) ** 2) / ((ry + tolerance) ** 2) <= 1;
     }
     case 'line':
-    case 'arrow': {
-      const d = pointToLineDistance(point, { x: element.x1, y: element.y1 }, { x: element.x2, y: element.y2 });
-      return d <= Math.max(element.strokeWidth / 2, tolerance);
-    }
-    case 'text': {
-      const b = getElementBounds(element);
-      return (
-        point.x >= b.x - tolerance &&
-        point.x <= b.x + b.width + tolerance &&
-        point.y >= b.y - tolerance &&
-        point.y <= b.y + b.height + tolerance
-      );
-    }
+    case 'arrow':
+      return pointToLineDistance(point, { x: element.x1, y: element.y1 }, { x: element.x2, y: element.y2 }) <= Math.max(element.strokeWidth / 2, tolerance);
   }
 }
 
@@ -161,11 +138,7 @@ export function getResizeHandles(bbox: BoundingBox): { type: ResizeHandle; x: nu
     { type: 'tl', x, y },
     { type: 'tr', x: x + width, y },
     { type: 'bl', x, y: y + height },
-    { type: 'br', x: x + width, y: y + height },
-    { type: 'edge-t', x: x + width / 2, y },
-    { type: 'edge-b', x: x + width / 2, y: y + height },
-    { type: 'edge-l', x, y: y + height / 2 },
-    { type: 'edge-r', x: x + width, y: y + height / 2 }
+    { type: 'br', x: x + width, y: y + height }
   ];
 }
 
@@ -173,14 +146,51 @@ export function getHandleAtPoint(
   point: Point,
   bbox: BoundingBox,
   zoom: number,
-  hitRadiusScreen = 10
+  hitRadiusScreen = 12
 ): ResizeHandle | null {
   const hitRadius = hitRadiusScreen / zoom;
-  const handles = getResizeHandles(bbox);
-  for (const h of handles) {
+  for (const h of getResizeHandles(bbox)) {
     if (Math.hypot(point.x - h.x, point.y - h.y) <= hitRadius) {
       return h.type;
     }
   }
   return null;
+}
+
+export function translateElement(
+  el: WhiteboardElement,
+  dx: number,
+  dy: number,
+  newId?: string
+): WhiteboardElement {
+  const now = Date.now();
+  const base = newId ? { id: newId, createdAt: now, updatedAt: now } : { updatedAt: now };
+
+  switch (el.type) {
+    case 'stroke':
+      return {
+        ...el,
+        ...base,
+        points: el.points.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+      };
+    case 'line':
+    case 'arrow':
+      return {
+        ...el,
+        ...base,
+        x1: el.x1 + dx,
+        y1: el.y1 + dy,
+        x2: el.x2 + dx,
+        y2: el.y2 + dy
+      };
+    case 'rectangle':
+    case 'ellipse':
+    case 'text':
+      return {
+        ...el,
+        ...base,
+        x: el.x + dx,
+        y: el.y + dy
+      };
+  }
 }
