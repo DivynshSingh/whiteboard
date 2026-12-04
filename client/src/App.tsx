@@ -12,13 +12,50 @@ import { Navbar } from './components/Navbar';
 import { Toolbar } from './components/Toolbar';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { WhiteboardCanvas } from './components/WhiteboardCanvas';
-import { JoinModal } from './components/JoinModal';
+import { JoinModal, LobbyMode } from './components/JoinModal';
 import { socketService } from './services/socket';
 import { generateId } from './utils/id';
-import { translateElement } from './utils/geometry';
+import { translateElement, getElementBounds } from './utils/geometry';
 
 const NAMES = ['Klee', 'Albers', 'Moholy', 'Breuer', 'Gropius', 'Bayer', 'Stölzl', 'Brandt'];
 const COLORS = ['#E33E2B', '#1B4965', '#C25E38', '#2D6A4F', '#7B2CBF', '#D97706'];
+const LOCAL_STORAGE_KEY = 'whiteboard-local';
+
+function getDefaultZoom(): number {
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    const isDesktop = window.matchMedia('(min-width: 768px) and (pointer: fine), (min-width: 1024px)').matches;
+    if (isDesktop) return 1.5;
+  }
+  return 1;
+}
+
+function loadLocalBoard(): WhiteboardElement[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return [];
+
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.elements)) return parsed.elements;
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    // Ignore malformed local storage data
+  }
+
+  return [];
+}
+
+function saveLocalBoard(elements: WhiteboardElement[]) {
+  try {
+    const payload = JSON.stringify({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      elements
+    });
+    localStorage.setItem(LOCAL_STORAGE_KEY, payload);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const KEY_TO_TOOL: Record<string, ToolType> = {
   v: 'select',
@@ -61,15 +98,26 @@ export const App: React.FC = () => {
     };
   });
 
-  const [roomId, setRoomId] = useState<string>(() => {
-    return new URLSearchParams(window.location.search).get('room') || 'studio-01';
-  });
-  const [isJoined, setIsJoined] = useState(false);
-  const [users, setUsers] = useState<User[]>([]);
-  const [camera, setCamera] = useState<Camera>({ x: 0, y: 0, zoom: 1 });
+  const urlRoom = new URLSearchParams(window.location.search).get('room') || '';
 
-  const [elements, setElements] = useState<WhiteboardElement[]>([]);
+  const [isLocal, setIsLocal] = useState(true);
+  const [roomId, setRoomId] = useState<string>(urlRoom);
+  const [modalState, setModalState] = useState<{
+    open: boolean;
+    mode: LobbyMode;
+    canDismiss: boolean;
+  }>({
+    open: true,
+    mode: urlRoom ? 'join' : 'local',
+    canDismiss: false
+  });
+
+  const [users, setUsers] = useState<User[]>([currentUser]);
+  const [camera, setCamera] = useState<Camera>(() => ({ x: 0, y: 0, zoom: getDefaultZoom() }));
+
+  const [elements, setElements] = useState<WhiteboardElement[]>(loadLocalBoard);
   const elementsRef = useRef(elements);
+  const lastEditedByMeIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     elementsRef.current = elements;
@@ -78,7 +126,10 @@ export const App: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Unified history state: { index, snapshots }
-  const [history, setHistory] = useState<HistoryState>({ index: -1, snapshots: [] });
+  const [history, setHistory] = useState<HistoryState>(() => ({
+    index: 0,
+    snapshots: [loadLocalBoard()]
+  }));
 
   const [currentTool, setCurrentTool] = useState<ToolType>('pen');
   const [strokeColor, setStrokeColor] = useState('#181816');
@@ -103,13 +154,27 @@ export const App: React.FC = () => {
     localStorage.setItem('whiteboard_user', JSON.stringify(currentUser));
   }, [currentUser]);
 
+  // Persist local lobby progress under 'whiteboard-local' whenever in Local mode
   useEffect(() => {
-    if (!isJoined) return;
+    if (isLocal) {
+      saveLocalBoard(elements);
+    }
+  }, [isLocal, elements]);
+
+  // Keep URL query parameter in sync with Local vs Room mode
+  useEffect(() => {
+    if (modalState.open && !modalState.canDismiss) return;
 
     const url = new URL(window.location.href);
-    url.searchParams.set('room', roomId);
+
+    if (isLocal || !roomId) {
+      url.searchParams.delete('room');
+    } else {
+      url.searchParams.set('room', roomId);
+    }
+
     window.history.replaceState({}, '', url.toString());
-  }, [roomId, isJoined]);
+  }, [isLocal, roomId, modalState.open, modalState.canDismiss]);
 
   // Prevent browser pinch-zoom of the UI shell & Safari gesture zoom globally
   useEffect(() => {
@@ -164,12 +229,11 @@ export const App: React.FC = () => {
     []
   );
 
-  // Socket.io room subscription
+  // Socket.io room event subscriptions when in an active room
   useEffect(() => {
-    if (!isJoined) return;
+    if (isLocal || !roomId) return;
 
     const socket = socketService.connect();
-    socketService.joinRoom(roomId, currentUser);
 
     const listeners: Array<[string, (...args: never[]) => void]> = [
       [
@@ -314,7 +378,7 @@ export const App: React.FC = () => {
         socket.off(event, fn as (...args: unknown[]) => void);
       }
     };
-  }, [isJoined, roomId, currentUser, appendLaserPoint]);
+  }, [isLocal, roomId, appendLaserPoint]);
 
   // Periodically prune expired laser points across all user trails
   useEffect(() => {
@@ -341,9 +405,63 @@ export const App: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
+  const handleEnterLocal = useCallback((user: User) => {
+    socketService.leaveRoom();
+    const localElements = loadLocalBoard();
+
+    lastEditedByMeIdRef.current = null;
+    setCurrentUser(user);
+    setUsers([user]);
+    setIsLocal(true);
+    setRoomId('');
+    setElements(localElements);
+    setSelectedIds(new Set());
+    setRemoteStreams(new Map());
+    setLaserTrails(new Map());
+    setHistory({ index: 0, snapshots: [localElements] });
+    setModalState({ open: false, mode: 'local', canDismiss: true });
+  }, []);
+
+  const handleEnterRoom = useCallback(
+    (nextRoomId: string, user: User, initialElements: WhiteboardElement[], initialUsers: User[]) => {
+      if (isLocal) {
+        saveLocalBoard(elementsRef.current);
+      }
+
+      lastEditedByMeIdRef.current = null;
+      setCurrentUser(user);
+      setIsLocal(false);
+      setRoomId(nextRoomId);
+      setElements(initialElements);
+      setUsers(initialUsers);
+      setSelectedIds(new Set());
+      setRemoteStreams(new Map());
+      setLaserTrails(new Map());
+      setHistory({ index: 0, snapshots: [initialElements] });
+      setModalState({ open: false, mode: 'join', canDismiss: true });
+    },
+    [isLocal]
+  );
+
+  const handleSwitchToLocal = useCallback(() => {
+    socketService.leaveRoom();
+    const localElements = loadLocalBoard();
+
+    lastEditedByMeIdRef.current = null;
+    setIsLocal(true);
+    setRoomId('');
+    setUsers([currentUser]);
+    setElements(localElements);
+    setSelectedIds(new Set());
+    setRemoteStreams(new Map());
+    setLaserTrails(new Map());
+    setHistory({ index: 0, snapshots: [localElements] });
+  }, [currentUser]);
+
   const handleAddElement = useCallback(
     (element: WhiteboardElement) => {
       const next = [...elementsRef.current, element];
+      lastEditedByMeIdRef.current = element.id;
       setElements(next);
       pushHistory(next);
     },
@@ -352,14 +470,18 @@ export const App: React.FC = () => {
 
   const handleUpdateElements = useCallback(
     (updated: WhiteboardElement[], commit = false) => {
+      if (updated.length > 0) {
+        lastEditedByMeIdRef.current = updated[updated.length - 1].id;
+      }
+
       const map = new Map(updated.map((el) => [el.id, el]));
       const next = elementsRef.current.map((el) => map.get(el.id) || el);
 
       setElements(next);
       if (commit) pushHistory(next);
-      socketService.emitUpdateElements(roomId, updated);
+      if (!isLocal) socketService.emitUpdateElements(roomId, updated);
     },
-    [roomId, pushHistory]
+    [isLocal, roomId, pushHistory]
   );
 
   const handleCommitHistory = useCallback(() => {
@@ -374,9 +496,9 @@ export const App: React.FC = () => {
       setElements(next);
       setSelectedIds(new Set());
       pushHistory(next);
-      socketService.emitDeleteElements(roomId, ids);
+      if (!isLocal) socketService.emitDeleteElements(roomId, ids);
     },
-    [roomId, pushHistory]
+    [isLocal, roomId, pushHistory]
   );
 
   const handleClearCanvas = useCallback(() => {
@@ -386,18 +508,18 @@ export const App: React.FC = () => {
       setElements([]);
       setSelectedIds(new Set());
       pushHistory([]);
-      socketService.emitClearCanvas(roomId);
+      if (!isLocal) socketService.emitClearCanvas(roomId);
     }
-  }, [roomId, pushHistory]);
+  }, [isLocal, roomId, pushHistory]);
 
   const handleImportElements = useCallback(
     (imported: WhiteboardElement[]) => {
       setElements(imported);
       setSelectedIds(new Set());
       pushHistory(imported);
-      socketService.emitSyncElements(roomId, imported);
+      if (!isLocal) socketService.emitSyncElements(roomId, imported);
     },
-    [roomId, pushHistory]
+    [isLocal, roomId, pushHistory]
   );
 
   const stepHistory = useCallback(
@@ -408,9 +530,9 @@ export const App: React.FC = () => {
       const target = history.snapshots[targetIdx];
       setHistory({ ...history, index: targetIdx });
       setElements(target);
-      socketService.emitSyncElements(roomId, target);
+      if (!isLocal) socketService.emitSyncElements(roomId, target);
     },
-    [history, roomId]
+    [history, isLocal, roomId]
   );
 
   const handleDuplicateSelected = useCallback(() => {
@@ -430,12 +552,50 @@ export const App: React.FC = () => {
 
     if (duplicated.length > 0) {
       const next = [...elementsRef.current, ...duplicated];
+      lastEditedByMeIdRef.current = duplicated[duplicated.length - 1].id;
       setElements(next);
       setSelectedIds(newIds);
       pushHistory(next);
-      duplicated.forEach((el) => socketService.emitDrawElement(roomId, el));
+      if (!isLocal) {
+        duplicated.forEach((el) => socketService.emitDrawElement(roomId, el));
+      }
     }
-  }, [selectedIds, roomId, pushHistory]);
+  }, [selectedIds, isLocal, roomId, pushHistory]);
+
+  // Center viewport on the last element created or edited by YOU
+  const handleReposition = useCallback(() => {
+    const list = elementsRef.current;
+
+    let target = lastEditedByMeIdRef.current
+      ? list.find((el) => el.id === lastEditedByMeIdRef.current)
+      : undefined;
+
+    if (!target) {
+      const candidates = list.filter((el) => el.creatorId === currentUser.id);
+      const pool = candidates.length > 0 ? candidates : isLocal ? list : [];
+
+      for (const el of pool) {
+        if (!target || el.updatedAt > target.updatedAt) {
+          target = el;
+        }
+      }
+    }
+
+    if (!target) {
+      setCamera((prev) => ({ ...prev, x: 0, y: 0 }));
+      return;
+    }
+
+    const bounds = getElementBounds(target);
+    const centerX = bounds.x + bounds.width / 2;
+    const centerY = bounds.y + bounds.height / 2;
+
+    setCamera((prev) => ({
+      ...prev,
+      x: window.innerWidth / 2 - centerX * prev.zoom,
+      y: window.innerHeight / 2 - centerY * prev.zoom
+    }));
+  }, [currentUser.id, isLocal]);
 
   const handleAddLaserPoint = useCallback(
     (trailId: string, point: Point) => {
@@ -447,6 +607,7 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (Undo/Redo, Duplicate, Tool selection)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (modalState.open) return;
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
         return;
       }
@@ -474,6 +635,8 @@ export const App: React.FC = () => {
 
         if (k === 'p') {
           setCurrentTool(e.shiftKey ? 'highlighter' : 'pen');
+        } else if (k === 'f') {
+          handleReposition();
         } else if (KEY_TO_TOOL[k]) {
           setCurrentTool(KEY_TO_TOOL[k]);
         }
@@ -482,7 +645,7 @@ export const App: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stepHistory, handleDuplicateSelected]);
+  }, [modalState.open, stepHistory, handleDuplicateSelected, handleReposition]);
 
   const selectedElements = useMemo(
     () => elements.filter((el) => selectedIds.has(el.id)),
@@ -504,19 +667,21 @@ export const App: React.FC = () => {
 
   return (
     <div className="relative w-screen h-dvh overflow-hidden bg-[#F4F1EA]">
-      {!isJoined && (
+      {modalState.open && (
         <JoinModal
+          key={`${modalState.mode}-${modalState.canDismiss}`}
+          initialMode={modalState.mode}
           initialRoomId={roomId}
           currentUser={currentUser}
-          onJoin={(room, user) => {
-            setRoomId(room);
-            setCurrentUser(user);
-            setIsJoined(true);
-          }}
+          canDismiss={modalState.canDismiss}
+          onClose={() => setModalState((prev) => ({ ...prev, open: false }))}
+          onEnterLocal={handleEnterLocal}
+          onEnterRoom={handleEnterRoom}
         />
       )}
 
       <Navbar
+        isLocal={isLocal}
         roomId={roomId}
         currentUser={currentUser}
         users={users}
@@ -525,11 +690,21 @@ export const App: React.FC = () => {
         onClear={handleClearCanvas}
         elements={elements}
         onImportElements={handleImportElements}
-        onUpdateCurrentUser={(updated) => setCurrentUser({ ...currentUser, ...updated })}
-        onResetView={() => setCamera({ x: 0, y: 0, zoom: 1 })}
+        onUpdateCurrentUser={(updated) => {
+          const nextUser = { ...currentUser, ...updated };
+          setCurrentUser(nextUser);
+          setUsers((prev) => prev.map((u) => (u.id === currentUser.id ? nextUser : u)));
+        }}
+        onResetView={() => setCamera({ x: 0, y: 0, zoom: getDefaultZoom() })}
+        onOpenRoomModal={(mode) => setModalState({ open: true, mode, canDismiss: true })}
+        onSwitchToLocal={handleSwitchToLocal}
       />
 
-      <Toolbar currentTool={currentTool} onSelectTool={setCurrentTool} />
+      <Toolbar
+        currentTool={currentTool}
+        onSelectTool={setCurrentTool}
+        onReposition={handleReposition}
+      />
 
       <PropertiesPanel
         currentTool={currentTool}

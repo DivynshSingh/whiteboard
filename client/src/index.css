@@ -11,6 +11,17 @@
 }
 
 @layer base {
+  html {
+    font-size: 16px;
+  }
+
+  /* Scale UI to 150% by default on laptop/monitor devices (non-phone) */
+  @media (min-width: 768px) and (pointer: fine), (min-width: 1024px) {
+    html {
+      font-size: 24px;
+    }
+  }
+
   * {
     box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;

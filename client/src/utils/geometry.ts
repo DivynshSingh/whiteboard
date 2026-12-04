@@ -6,6 +6,7 @@ import {
   BoundingBox,
   ResizeHandle
 } from '../types';
+import { getCachedGeometry } from './cache';
 
 export function screenToCanvas(screenX: number, screenY: number, camera: Camera): Point {
   return {
@@ -41,66 +42,34 @@ export function pointToLineDistance(p: Point, l1: Point, l2: Point): number {
 }
 
 export function getElementBounds(element: WhiteboardElement): BoundingBox {
-  switch (element.type) {
-    case 'stroke': {
-      if (element.points.length === 0) {
-        return { x: 0, y: 0, width: 0, height: 0 };
-      }
+  return getCachedGeometry(element).bounds;
+}
 
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
+export function getExpandedViewportBounds(
+  viewportWidth: number,
+  viewportHeight: number,
+  camera: Camera,
+  scale = 1.5
+): BoundingBox {
+  const worldW = viewportWidth / camera.zoom;
+  const worldH = viewportHeight / camera.zoom;
+  const padFactor = (scale - 1) / 2;
 
-      for (const p of element.points) {
-        if (p.x < minX) minX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y > maxY) maxY = p.y;
-      }
+  return {
+    x: -camera.x / camera.zoom - worldW * padFactor,
+    y: -camera.y / camera.zoom - worldH * padFactor,
+    width: worldW * scale,
+    height: worldH * scale
+  };
+}
 
-      const pad = element.width / 2;
-
-      return {
-        x: minX - pad,
-        y: minY - pad,
-        width: Math.max(maxX - minX + pad * 2, 8),
-        height: Math.max(maxY - minY + pad * 2, 8)
-      };
-    }
-
-    case 'rectangle':
-    case 'ellipse': {
-      return {
-        x: Math.min(element.x, element.x + element.width),
-        y: Math.min(element.y, element.y + element.height),
-        width: Math.abs(element.width),
-        height: Math.abs(element.height)
-      };
-    }
-
-    case 'line':
-    case 'arrow': {
-      return {
-        x: Math.min(element.x1, element.x2),
-        y: Math.min(element.y1, element.y2),
-        width: Math.max(Math.abs(element.x2 - element.x1), 8),
-        height: Math.max(Math.abs(element.y2 - element.y1), 8)
-      };
-    }
-
-    case 'text': {
-      const lines = element.text.split('\n');
-      const maxLineLen = Math.max(...lines.map((l) => l.length), 1);
-
-      return {
-        x: element.x,
-        y: element.y,
-        width: Math.max(maxLineLen * element.fontSize * 0.6, 40),
-        height: Math.max(lines.length * (element.fontSize * 1.3), 24)
-      };
-    }
-  }
+export function boxesIntersect(a: BoundingBox, b: BoundingBox): boolean {
+  return (
+    a.x <= b.x + b.width &&
+    a.x + a.width >= b.x &&
+    a.y <= b.y + b.height &&
+    a.y + a.height >= b.y
+  );
 }
 
 export function getSelectionBounds(elements: WhiteboardElement[]): BoundingBox | null {
@@ -130,6 +99,17 @@ export function getSelectionBounds(elements: WhiteboardElement[]): BoundingBox |
 }
 
 export function isPointInElement(point: Point, element: WhiteboardElement, tolerance = 8): boolean {
+  // Fast O(1) AABB reject using cached bounds
+  const b = getElementBounds(element);
+  if (
+    point.x < b.x - tolerance ||
+    point.x > b.x + b.width + tolerance ||
+    point.y < b.y - tolerance ||
+    point.y > b.y + b.height + tolerance
+  ) {
+    return false;
+  }
+
   switch (element.type) {
     case 'stroke': {
       const threshold = Math.max(element.width / 2, tolerance);
@@ -144,19 +124,10 @@ export function isPointInElement(point: Point, element: WhiteboardElement, toler
     }
 
     case 'rectangle':
-    case 'text': {
-      const b = getElementBounds(element);
-
-      return (
-        point.x >= b.x - tolerance &&
-        point.x <= b.x + b.width + tolerance &&
-        point.y >= b.y - tolerance &&
-        point.y <= b.y + b.height + tolerance
-      );
-    }
+    case 'text':
+      return true;
 
     case 'ellipse': {
-      const b = getElementBounds(element);
       const rx = b.width / 2;
       const ry = b.height / 2;
 

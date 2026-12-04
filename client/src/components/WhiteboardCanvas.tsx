@@ -18,11 +18,13 @@ import {
   getElementBounds,
   getSelectionBounds,
   getHandleAtPoint,
+  getExpandedViewportBounds,
   translateElement,
   resizeShapeElement
 } from '../utils/geometry';
 import {
   renderGrid,
+  renderElementsBatched,
   drawElement,
   drawSelectionBox,
   drawMarquee,
@@ -59,6 +61,17 @@ interface WhiteboardCanvasProps {
   onAddLaserPoint: (trailId: string, point: Point) => void;
 }
 
+interface OffscreenCache {
+  canvas: HTMLCanvasElement;
+  camera: Camera;
+  viewportW: number;
+  viewportH: number;
+  dpr: number;
+  elementsRef: WhiteboardElement[];
+  hiddenKey: string;
+  drawnCount: number;
+}
+
 function getCanvasCursor(
   isPanning: boolean,
   isSpacePressed: boolean,
@@ -78,6 +91,68 @@ function getCanvasCursor(
   if (currentTool === 'eraser') return 'cursor-pointer';
 
   return 'cursor-crosshair-custom';
+}
+
+function syncCanvasResolution(canvas: HTMLCanvasElement, w: number, h: number, dpr: number) {
+  const targetW = Math.max(1, Math.round(w * dpr));
+  const targetH = Math.max(1, Math.round(h * dpr));
+
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+}
+
+function blitResampledCache(
+  ctx: CanvasRenderingContext2D,
+  cacheCanvas: HTMLCanvasElement,
+  srcXCss: number,
+  srcYCss: number,
+  srcWCss: number,
+  srcHCss: number,
+  cacheW: number,
+  cacheH: number,
+  cacheDpr: number,
+  viewW: number,
+  viewH: number,
+  dpr: number,
+  smooth: boolean
+) {
+  const clampLeft = Math.max(0, srcXCss);
+  const clampTop = Math.max(0, srcYCss);
+  const clampRight = Math.min(cacheW, srcXCss + srcWCss);
+  const clampBottom = Math.min(cacheH, srcYCss + srcHCss);
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = smooth;
+  ctx.imageSmoothingQuality = 'high';
+
+  if (clampLeft > srcXCss || clampTop > srcYCss || clampRight < srcXCss + srcWCss || clampBottom < srcYCss + srcHCss) {
+    ctx.fillStyle = '#F4F1EA';
+    ctx.fillRect(0, 0, viewW, viewH);
+  }
+
+  if (clampRight > clampLeft && clampBottom > clampTop) {
+    const dstX = ((clampLeft - srcXCss) / srcWCss) * viewW;
+    const dstY = ((clampTop - srcYCss) / srcHCss) * viewH;
+    const dstW = ((clampRight - clampLeft) / srcWCss) * viewW;
+    const dstH = ((clampBottom - clampTop) / srcHCss) * viewH;
+
+    ctx.drawImage(
+      cacheCanvas,
+      clampLeft * cacheDpr,
+      clampTop * cacheDpr,
+      (clampRight - clampLeft) * cacheDpr,
+      (clampBottom - clampTop) * cacheDpr,
+      dstX,
+      dstY,
+      dstW,
+      dstH
+    );
+  }
+
+  ctx.restore();
 }
 
 export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
@@ -105,8 +180,22 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   laserTrails,
   onAddLaserPoint
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenCacheRef = useRef<OffscreenCache | null>(null);
+
   const cameraRef = useRef(camera);
+  const animCameraRef = useRef<Camera>(camera);
+  const zoomAnchorRef = useRef<{ sx: number; sy: number; direct: boolean; ts: number } | null>(null);
+  const panModeRef = useRef<{ direct: boolean; ease: number; ts: number } | null>(null);
+  const lastStaticDrawRef = useRef<{
+    camera: Camera;
+    elements: WhiteboardElement[];
+    hiddenKey: string;
+    w: number;
+    h: number;
+  } | null>(null);
 
   useEffect(() => {
     cameraRef.current = camera;
@@ -119,7 +208,9 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   const dragOriginRef = useRef<Map<string, WhiteboardElement>>(new Map());
   const didTransformRef = useRef(false);
 
+  const [viewportTick, setViewportTick] = useState(0);
   const [isPointerDown, setIsPointerDown] = useState(false);
+  const [isTransforming, setIsTransforming] = useState(false);
   const [startPoint, setStartPoint] = useState<Point | null>(null);
   const [currentPoint, setCurrentPoint] = useState<Point | null>(null);
   const [activeHandle, setActiveHandle] = useState<ResizeHandle | null>(null);
@@ -136,7 +227,20 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     fontSize: number;
   } | null>(null);
 
-  // Spacebar temporary pan & Delete key for removing selected elements
+  // Trigger redraw when container size changes
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const observer = new ResizeObserver(() => {
+      setViewportTick((t) => t + 1);
+    });
+    observer.observe(container);
+
+    return () => observer.disconnect();
+  }, []);
+
+  // Spacebar pan & Delete shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
@@ -168,7 +272,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
   // Non-passive wheel listener: blocks browser horizontal swipe-back & page pinch-zoom
   useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = staticCanvasRef.current;
     if (!canvas) return;
 
     const onWheel = (e: WheelEvent) => {
@@ -180,8 +284,16 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       const sy = e.clientY - rect.top;
 
       if (e.ctrlKey || e.metaKey) {
-        const factor = e.deltaY < 0 ? 1.06 : 0.94;
+        const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const factor = Math.exp(-dy * 0.0028);
         const newZoom = Math.max(0.1, Math.min(5, cam.zoom * factor));
+
+        zoomAnchorRef.current = {
+          sx,
+          sy,
+          direct: Math.abs(dy) < 20,
+          ts: performance.now()
+        };
 
         onCameraChange({
           x: sx - (sx - cam.x) * (newZoom / cam.zoom),
@@ -189,10 +301,20 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           zoom: newZoom
         });
       } else {
+        const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+        const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const isFineTrackpad = Math.abs(dx) < 12 && Math.abs(dy) < 12;
+
+        panModeRef.current = {
+          direct: false,
+          ease: isFineTrackpad ? 0.55 : 0.34,
+          ts: performance.now()
+        };
+
         onCameraChange({
           ...cam,
-          x: cam.x - e.deltaX,
-          y: cam.y - e.deltaY
+          x: cam.x - dx,
+          y: cam.y - dy
         });
       }
     };
@@ -201,47 +323,294 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     return () => canvas.removeEventListener('wheel', onWheel);
   }, [onCameraChange]);
 
-  // 60fps Canvas Render Loop
+  // Coordinated dirty rendering + tiered zoom caching (<=50% interval, >50% high-quality GPU resampling)
   useEffect(() => {
-    let animId: number;
+    let animId: number | null = null;
+    let zoomSettleTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const render = () => {
-      const canvas = canvasRef.current;
+    const hiddenIds = new Set<string>();
+    if (editingText?.id) hiddenIds.add(editingText.id);
+    if (isTransforming) {
+      selectedIds.forEach((id) => hiddenIds.add(id));
+    }
+
+    const hiddenKey = `${editingText?.id || ''}|${
+      isTransforming ? Array.from(selectedIds).join(',') : ''
+    }`;
+
+    const drawStaticFrame = (renderCam: Camera, forceCrispRebuild: boolean) => {
+      const canvas = staticCanvasRef.current;
       const ctx = canvas?.getContext('2d');
       if (!canvas || !ctx) return;
 
       const dpr = window.devicePixelRatio || 1;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) return;
 
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
+      // Dirty check: skip static layer work if camera, elements, hidden items, and size are unchanged
+      const lastDrawn = lastStaticDrawRef.current;
+      if (
+        !forceCrispRebuild &&
+        lastDrawn &&
+        lastDrawn.elements === elements &&
+        lastDrawn.hiddenKey === hiddenKey &&
+        lastDrawn.w === w &&
+        lastDrawn.h === h &&
+        lastDrawn.camera.x === renderCam.x &&
+        lastDrawn.camera.y === renderCam.y &&
+        lastDrawn.camera.zoom === renderCam.zoom
+      ) {
+        return;
       }
 
+      syncCanvasResolution(canvas, w, h, dpr);
+
+      const cache = offscreenCacheRef.current;
+      const sameScene =
+        cache !== null &&
+        cache.elementsRef === elements &&
+        cache.hiddenKey === hiddenKey &&
+        cache.viewportW === w &&
+        cache.viewportH === h;
+
+      // 1. Pan cache hit inside the 150% overscan margin -> 1 single GPU blit (with sub-pixel resampling during motion)
+      if (
+        !forceCrispRebuild &&
+        sameScene &&
+        cache.camera.zoom === renderCam.zoom &&
+        Math.abs(renderCam.x - cache.camera.x) <= w * 0.25 &&
+        Math.abs(renderCam.y - cache.camera.y) <= h * 0.25
+      ) {
+        const srcX = (0.25 * w + (cache.camera.x - renderCam.x)) * cache.dpr;
+        const srcY = (0.25 * h + (cache.camera.y - renderCam.y)) * cache.dpr;
+        const hasFractionalShift =
+          Math.abs(srcX - Math.round(srcX)) > 0.02 ||
+          Math.abs(srcY - Math.round(srcY)) > 0.02;
+
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.imageSmoothingEnabled = hasFractionalShift;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(cache.canvas, srcX, srcY, w * cache.dpr, h * cache.dpr, 0, 0, w, h);
+        ctx.restore();
+
+        lastStaticDrawRef.current = {
+          camera: { ...renderCam },
+          elements,
+          hiddenKey,
+          w,
+          h
+        };
+        return;
+      }
+
+      // 2. Active zoom resampling / interval strategy
+      if (!forceCrispRebuild && sameScene && cache.camera.zoom !== renderCam.zoom) {
+        const scaleRatio = cache.camera.zoom / renderCam.zoom;
+        const offCamX = cache.camera.x + w * 0.25;
+        const offCamY = cache.camera.y + h * 0.25;
+
+        const srcXCss = (-renderCam.x / renderCam.zoom) * cache.camera.zoom + offCamX;
+        const srcYCss = (-renderCam.y / renderCam.zoom) * cache.camera.zoom + offCamY;
+        const srcWCss = w * scaleRatio;
+        const srcHCss = h * scaleRatio;
+
+        const fitsInsideCache =
+          srcXCss >= 0 &&
+          srcYCss >= 0 &&
+          srcXCss + srcWCss <= w * 1.5 &&
+          srcYCss + srcHCss <= h * 1.5;
+
+        const isLowZoomTier = renderCam.zoom <= 0.5;
+        const intervalZoom = Math.max(0.1, Math.round(renderCam.zoom * 20) / 20);
+
+        // > 50%: pure high-quality GPU resampling (refresh only if out of bounds or >2.2x magnified)
+        // 10% - 50%: interval rendering at 5% zoom steps (with resampling between intervals)
+        const canResampleFromCache = isLowZoomTier
+          ? fitsInsideCache && cache.camera.zoom === intervalZoom
+          : fitsInsideCache && renderCam.zoom / cache.camera.zoom <= 2.2;
+
+        if (canResampleFromCache) {
+          blitResampledCache(
+            ctx,
+            cache.canvas,
+            srcXCss,
+            srcYCss,
+            srcWCss,
+            srcHCss,
+            w * 1.5,
+            h * 1.5,
+            cache.dpr,
+            w,
+            h,
+            dpr,
+            true
+          );
+
+          lastStaticDrawRef.current = {
+            camera: { ...renderCam },
+            elements,
+            hiddenKey,
+            w,
+            h
+          };
+
+          if (zoomSettleTimer) clearTimeout(zoomSettleTimer);
+          zoomSettleTimer = setTimeout(() => {
+            drawStaticFrame(animCameraRef.current, true);
+          }, 110);
+          return;
+        }
+      }
+
+      if (zoomSettleTimer) {
+        clearTimeout(zoomSettleTimer);
+        zoomSettleTimer = null;
+      }
+
+      // 3. Rebuild offscreen cache:
+      // For <= 50% active zoom, quantize cache rasterization to 5% intervals; otherwise exact zoom
+      const isQuantizedInterval = !forceCrispRebuild && renderCam.zoom <= 0.5 && sameScene && cache.camera.zoom !== renderCam.zoom;
+      const cacheZoom = isQuantizedInterval
+        ? Math.max(0.1, Math.round(renderCam.zoom * 20) / 20)
+        : renderCam.zoom;
+
+      const anchor =
+        zoomAnchorRef.current && performance.now() - zoomAnchorRef.current.ts < 120
+          ? zoomAnchorRef.current
+          : { sx: w / 2, sy: h / 2 };
+
+      const cacheCam: Camera =
+        cacheZoom === renderCam.zoom
+          ? { ...renderCam }
+          : {
+              x: anchor.sx - ((anchor.sx - renderCam.x) / renderCam.zoom) * cacheZoom,
+              y: anchor.sy - ((anchor.sy - renderCam.y) / renderCam.zoom) * cacheZoom,
+              zoom: cacheZoom
+            };
+
+      const offW = w * 1.5;
+      const offH = h * 1.5;
+      const maxDim = 4096;
+      const effDpr = Math.min(dpr, maxDim / Math.max(offW, offH));
+
+      const offCanvas = cache?.canvas || document.createElement('canvas');
+      syncCanvasResolution(offCanvas, offW, offH, effDpr);
+
+      const offCtx = offCanvas.getContext('2d');
+      if (!offCtx) return;
+
+      const offCamera: Camera = {
+        x: cacheCam.x + w * 0.25,
+        y: cacheCam.y + h * 0.25,
+        zoom: cacheCam.zoom
+      };
+
+      const cullBounds = getExpandedViewportBounds(w, h, cacheCam, 1.5);
+
+      offCtx.save();
+      offCtx.setTransform(effDpr, 0, 0, effDpr, 0, 0);
+      renderGrid(offCtx, offW, offH, offCamera);
+
+      offCtx.save();
+      offCtx.translate(offCamera.x, offCamera.y);
+      offCtx.scale(offCamera.zoom, offCamera.zoom);
+
+      const drawnCount = renderElementsBatched(
+        offCtx,
+        elements,
+        cacheCam.zoom,
+        cullBounds,
+        hiddenIds
+      );
+
+      offCtx.restore();
+      offCtx.restore();
+
+      offscreenCacheRef.current = {
+        canvas: offCanvas,
+        camera: cacheCam,
+        viewportW: w,
+        viewportH: h,
+        dpr: effDpr,
+        elementsRef: elements,
+        hiddenKey,
+        drawnCount
+      };
+
+      // Blit from newly built offscreen cache (resampling if quantized to 5% interval)
+      const scaleRatio = cacheCam.zoom / renderCam.zoom;
+      const srcXCss = (-renderCam.x / renderCam.zoom) * cacheCam.zoom + cacheCam.x + w * 0.25;
+      const srcYCss = (-renderCam.y / renderCam.zoom) * cacheCam.zoom + cacheCam.y + h * 0.25;
+
+      blitResampledCache(
+        ctx,
+        offCanvas,
+        srcXCss,
+        srcYCss,
+        w * scaleRatio,
+        h * scaleRatio,
+        offW,
+        offH,
+        effDpr,
+        w,
+        h,
+        dpr,
+        scaleRatio !== 1
+      );
+
+      lastStaticDrawRef.current = {
+        camera: { ...renderCam },
+        elements,
+        hiddenKey,
+        w,
+        h
+      };
+
+      if (isQuantizedInterval || (!forceCrispRebuild && renderCam.zoom !== cacheCam.zoom)) {
+        zoomSettleTimer = setTimeout(() => {
+          drawStaticFrame(animCameraRef.current, true);
+        }, 110);
+      }
+    };
+
+    const drawOverlayFrame = (renderCam: Camera) => {
+      const canvas = overlayCanvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) return;
+
+      syncCanvasResolution(canvas, w, h, dpr);
+
       ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
 
-      renderGrid(ctx, w, h, camera);
+      ctx.translate(renderCam.x, renderCam.y);
+      ctx.scale(renderCam.zoom, renderCam.zoom);
 
-      ctx.save();
-      ctx.translate(camera.x, camera.y);
-      ctx.scale(camera.zoom, camera.zoom);
-
-      for (const el of elements) {
-        if (editingText?.id === el.id) continue;
-        drawElement(ctx, el);
+      if (isTransforming && selectedIds.size > 0) {
+        const cullBounds = getExpandedViewportBounds(w, h, renderCam, 1.5);
+        const activeSelected = elements.filter(
+          (el) => selectedIds.has(el.id) && el.id !== editingText?.id
+        );
+        renderElementsBatched(ctx, activeSelected, renderCam.zoom, cullBounds);
       }
 
       if (currentDrawing) {
-        drawElement(ctx, currentDrawing);
+        drawElement(ctx, currentDrawing, renderCam.zoom);
       }
 
-      drawRemoteStreamStrokes(ctx, remoteStreams);
+      drawRemoteStreamStrokes(ctx, remoteStreams, renderCam.zoom);
 
       if (selectedIds.size > 0) {
         const selected = elements.filter((el) => selectedIds.has(el.id));
-        drawSelectionBox(ctx, selected, camera);
+        drawSelectionBox(ctx, selected, renderCam);
       }
 
       const isMarqueeSelecting =
@@ -253,23 +622,111 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         currentPoint;
 
       if (isMarqueeSelecting) {
-        drawMarquee(ctx, startPoint, currentPoint, camera);
+        drawMarquee(ctx, startPoint, currentPoint, renderCam);
       }
 
       drawLaserTrails(ctx, laserTrails, Date.now());
-      drawRemoteCursors(ctx, users, currentUser.id, camera);
+      drawRemoteCursors(ctx, users, currentUser.id, renderCam);
 
       ctx.restore();
-      ctx.restore();
-
-      animId = requestAnimationFrame(render);
     };
 
-    animId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animId);
+    const stepFrame = () => {
+      const now = performance.now();
+      const currentAnim = animCameraRef.current;
+
+      const freshZoomAnchor =
+        zoomAnchorRef.current && now - zoomAnchorRef.current.ts < 120
+          ? zoomAnchorRef.current
+          : null;
+      const freshPanMode =
+        panModeRef.current && now - panModeRef.current.ts < 120
+          ? panModeRef.current
+          : null;
+
+      const isZoomDifferent = Math.abs(currentAnim.zoom - camera.zoom) > 0.0008;
+      const isPanDifferent =
+        Math.abs(currentAnim.x - camera.x) > 0.35 ||
+        Math.abs(currentAnim.y - camera.y) > 0.35;
+
+      const isDirect = Boolean(freshZoomAnchor?.direct || freshPanMode?.direct);
+
+      if (!isDirect && (isZoomDifferent || isPanDifferent)) {
+        const canvas = staticCanvasRef.current;
+        const w = canvas?.clientWidth || window.innerWidth;
+        const h = canvas?.clientHeight || window.innerHeight;
+
+        if (isZoomDifferent && freshZoomAnchor) {
+          // Cursor-anchored zoom interpolation
+          const { sx, sy } = freshZoomAnchor;
+          const wx = (sx - camera.x) / camera.zoom;
+          const wy = (sy - camera.y) / camera.zoom;
+          const diff = camera.zoom - currentAnim.zoom;
+          const nextZoom = Math.abs(diff) < 0.0015 ? camera.zoom : currentAnim.zoom + diff * 0.38;
+
+          animCameraRef.current = {
+            x: sx - wx * nextZoom,
+            y: sy - wy * nextZoom,
+            zoom: nextZoom
+          };
+        } else if (isZoomDifferent) {
+          // Unanchored zoom + pan (e.g., Reset View or Navbar +/-): interpolate world center + zoom
+          const ease = 0.34;
+          const curWorldCX = (w / 2 - currentAnim.x) / currentAnim.zoom;
+          const curWorldCY = (h / 2 - currentAnim.y) / currentAnim.zoom;
+          const dstWorldCX = (w / 2 - camera.x) / camera.zoom;
+          const dstWorldCY = (h / 2 - camera.y) / camera.zoom;
+
+          const zoomDiff = camera.zoom - currentAnim.zoom;
+          const nextZoom = Math.abs(zoomDiff) < 0.0015 ? camera.zoom : currentAnim.zoom + zoomDiff * ease;
+          const nextWCX = curWorldCX + (dstWorldCX - curWorldCX) * ease;
+          const nextWCY = curWorldCY + (dstWorldCY - curWorldCY) * ease;
+
+          animCameraRef.current = {
+            x: nextZoom === camera.zoom && Math.abs(dstWorldCX - curWorldCX) < 1 ? camera.x : w / 2 - nextWCX * nextZoom,
+            y: nextZoom === camera.zoom && Math.abs(dstWorldCY - curWorldCY) < 1 ? camera.y : h / 2 - nextWCY * nextZoom,
+            zoom: nextZoom
+          };
+        } else {
+          // Translation-only interpolation (wheel pan, Reposition F, etc.)
+          const ease = freshPanMode?.ease ?? 0.3;
+          const dx = camera.x - currentAnim.x;
+          const dy = camera.y - currentAnim.y;
+
+          animCameraRef.current = {
+            x: Math.abs(dx) < 0.5 ? camera.x : currentAnim.x + dx * ease,
+            y: Math.abs(dy) < 0.5 ? camera.y : currentAnim.y + dy * ease,
+            zoom: camera.zoom
+          };
+        }
+      } else {
+        animCameraRef.current = { ...camera };
+      }
+
+      drawStaticFrame(animCameraRef.current, false);
+      drawOverlayFrame(animCameraRef.current);
+
+      const stillAnimatingCamera =
+        !isDirect &&
+        (Math.abs(animCameraRef.current.zoom - camera.zoom) > 0.0008 ||
+          Math.abs(animCameraRef.current.x - camera.x) > 0.35 ||
+          Math.abs(animCameraRef.current.y - camera.y) > 0.35);
+
+      if (stillAnimatingCamera || laserTrails.size > 0) {
+        animId = requestAnimationFrame(stepFrame);
+      }
+    };
+
+    stepFrame();
+
+    return () => {
+      if (animId !== null) cancelAnimationFrame(animId);
+      if (zoomSettleTimer) clearTimeout(zoomSettleTimer);
+    };
   }, [
     camera,
     elements,
+    isTransforming,
     currentDrawing,
     remoteStreams,
     selectedIds,
@@ -281,7 +738,8 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     laserTrails,
     users,
     currentUser.id,
-    editingText
+    editingText?.id,
+    viewportTick
   ]);
 
   const commitEditingText = () => {
@@ -348,10 +806,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
     activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
 
-    // Switch into two-finger touch pinch mode when a second finger lands
     if (activePointersRef.current.size === 2) {
       pinchRef.current = getPinchState();
       setIsPointerDown(false);
+      setIsTransforming(false);
       setCurrentDrawing(null);
       setIsPanning(false);
       activeLaserIdRef.current = null;
@@ -502,7 +960,6 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
     }
 
-    // Two-finger touch pinch zooms & pans ONLY the canvas camera
     if (activePointersRef.current.size === 2 && pinchRef.current) {
       const next = getPinchState();
 
@@ -519,6 +976,19 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           zoom: newZoom
         });
 
+        zoomAnchorRef.current = {
+          sx: next.mid.x,
+          sy: next.mid.y,
+          direct: true,
+          ts: performance.now()
+        };
+
+        panModeRef.current = {
+          direct: true,
+          ease: 1,
+          ts: performance.now()
+        };
+
         pinchRef.current = next;
       }
 
@@ -528,6 +998,11 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     const canvasPt = screenToCanvas(sx, sy, camera);
 
     if (isPanning && panStart) {
+      panModeRef.current = {
+        direct: true,
+        ease: 1,
+        ts: performance.now()
+      };
       onCameraChange({ ...camera, x: sx - panStart.x, y: sy - panStart.y });
       return;
     }
@@ -552,9 +1027,13 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     const dx = canvasPt.x - startPoint.x;
     const dy = canvasPt.y - startPoint.y;
 
-    // Move selected elements from their original drag snapshot
+    // Move selected elements cleanly while isolating them onto overlayCanvas
     if (currentTool === 'select' && dragOriginRef.current.size > 0 && !activeHandle) {
-      didTransformRef.current = true;
+      if (!didTransformRef.current) {
+        didTransformRef.current = true;
+        setIsTransforming(true);
+      }
+
       const updated = elements.map((el) => {
         const orig = dragOriginRef.current.get(el.id);
         return orig ? translateElement(orig, dx, dy) : el;
@@ -564,9 +1043,13 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       return;
     }
 
-    // Resize selected shapes via handle
+    // Resize selected shapes while isolating them onto overlayCanvas
     if (currentTool === 'select' && activeHandle && dragOriginRef.current.size > 0) {
-      didTransformRef.current = true;
+      if (!didTransformRef.current) {
+        didTransformRef.current = true;
+        setIsTransforming(true);
+      }
+
       const updated = elements.map((el) => {
         const orig = dragOriginRef.current.get(el.id);
         if (!orig || (orig.type !== 'rectangle' && orig.type !== 'ellipse')) {
@@ -662,12 +1145,12 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
     if (didTransformRef.current) {
       didTransformRef.current = false;
+      setIsTransforming(false);
       onCommitHistory();
     }
 
     dragOriginRef.current = new Map();
 
-    // Finalize marquee selection box
     if (currentTool === 'select' && startPoint && currentPoint && !activeHandle) {
       const minX = Math.min(startPoint.x, currentPoint.x);
       const maxX = Math.max(startPoint.x, currentPoint.x);
@@ -724,11 +1207,13 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
   return (
     <div
+      ref={containerRef}
       className="relative w-full h-full overflow-hidden select-none touch-none"
       style={{ touchAction: 'none' }}
     >
+      {/* Static Scene Layer (150% offscreen cached background + grid + static elements) */}
       <canvas
-        ref={canvasRef}
+        ref={staticCanvasRef}
         className={`w-full h-full block ${cursorClass}`}
         style={{ touchAction: 'none' }}
         onPointerDown={handlePointerDown}
@@ -738,9 +1223,15 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         onDoubleClick={handleDoubleClick}
       />
 
+      {/* Dynamic Overlay Layer (active strokes, dragged items, cursors, laser trails) */}
+      <canvas
+        ref={overlayCanvasRef}
+        className="absolute inset-0 w-full h-full block pointer-events-none"
+      />
+
       {editingText && (
         <div
-          className="absolute z-30 bg-white border-2 border-[#181816] riso-shadow-sm p-1.5 min-w-[140px]"
+          className="absolute z-30 bg-white border-2 border-[#181816] riso-shadow-sm p-1.5 min-w-[9rem]"
           style={{
             left: `${canvasToScreen(editingText.x, editingText.y, camera).x}px`,
             top: `${canvasToScreen(editingText.x, editingText.y, camera).y}px`
@@ -765,7 +1256,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             placeholder="Type text..."
           />
 
-          <div className="flex justify-end items-center gap-2 mt-1 font-mono-riso text-[10px]">
+          <div className="flex justify-end items-center gap-2 mt-1 font-mono-riso text-[0.65rem]">
             <span className="text-[#6B675E]">CTRL+ENTER</span>
             <button
               onClick={commitEditingText}

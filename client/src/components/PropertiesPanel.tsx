@@ -96,7 +96,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   ];
 
   return (
-    <aside className="absolute left-3 top-26 z-20 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow-sm p-2 flex flex-col gap-2 font-mono-riso text-[10px]">
+    <aside className="absolute left-3 top-[5.8rem] z-20 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow-sm p-2 flex flex-col gap-2 font-mono-riso text-[0.65rem]">
       {hasSelection && (
         <div className="flex items-center justify-between gap-2 pb-1.5 border-b-2 border-[#181816]">
           <span className="font-bold">{selectedElements.length} SEL</span>

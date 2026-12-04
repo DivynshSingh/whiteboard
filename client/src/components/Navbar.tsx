@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Camera, User, WhiteboardElement } from '../types';
 import { exportToPNG, exportToJSON, importFromJSON } from '../utils/export';
+import { LobbyMode } from './JoinModal';
 
 interface NavbarProps {
+  isLocal: boolean;
   roomId: string;
   currentUser: User;
   users: User[];
@@ -13,11 +15,14 @@ interface NavbarProps {
   onImportElements: (elements: WhiteboardElement[]) => void;
   onUpdateCurrentUser: (user: Partial<User>) => void;
   onResetView: () => void;
+  onOpenRoomModal: (mode: LobbyMode) => void;
+  onSwitchToLocal: () => void;
 }
 
 const PRESET_COLORS = ['#E33E2B', '#1B4965', '#C25E38', '#2D6A4F', '#7B2CBF', '#181816'];
 
 export const Navbar: React.FC<NavbarProps> = ({
+  isLocal,
   roomId,
   currentUser,
   users,
@@ -27,21 +32,29 @@ export const Navbar: React.FC<NavbarProps> = ({
   elements,
   onImportElements,
   onUpdateCurrentUser,
-  onResetView
+  onResetView,
+  onOpenRoomModal,
+  onSwitchToLocal
 }) => {
   const [copied, setCopied] = useState(false);
+  const [showRoomMenu, setShowRoomMenu] = useState(false);
   const [showUsers, setShowUsers] = useState(false);
   const [showFileMenu, setShowFileMenu] = useState(false);
   const [showExportSub, setShowExportSub] = useState(false);
   const [tempName, setTempName] = useState(currentUser.name);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const roomMenuRef = useRef<HTMLDivElement | null>(null);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const usersMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onDocPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
+
+      if (roomMenuRef.current && !roomMenuRef.current.contains(target)) {
+        setShowRoomMenu(false);
+      }
 
       if (fileMenuRef.current && !fileMenuRef.current.contains(target)) {
         setShowFileMenu(false);
@@ -58,6 +71,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, []);
 
   const copyRoomLink = () => {
+    if (isLocal) return;
     const url = `${window.location.origin}${window.location.pathname}?room=${roomId}`;
     navigator.clipboard?.writeText(url);
     setCopied(true);
@@ -83,29 +97,82 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="absolute top-0 left-0 right-0 h-12 bg-[#F4F1EA] border-b-2 border-[#181816] px-2.5 sm:px-3 flex items-center justify-between z-30 text-xs">
-      {/* Left: Room ID + Live Count */}
+    <header className="absolute top-0 left-0 right-0 h-[2.4rem] bg-[#F4F1EA] border-b-2 border-[#181816] px-2.5 sm:px-3 flex items-center justify-between z-30 text-xs">
+      {/* Left: Local / Room Switcher + Live Count */}
       <div className="flex items-center gap-1.5 min-w-0">
-        <button
-          onClick={copyRoomLink}
-          className="font-mono-riso px-2 py-1 bg-white border-2 border-[#181816] hover:bg-[#F4D35E] text-[#181816] truncate max-w-[115px] sm:max-w-none transition-colors"
-          title="Copy room invite URL"
+        <div
+          className="relative"
+          ref={roomMenuRef}
+          onMouseEnter={() => setShowRoomMenu(true)}
+          onMouseLeave={() => setShowRoomMenu(false)}
         >
-          {copied ? 'COPIED!' : `RM:${roomId}`}
-        </button>
+          <button
+            onClick={() => {
+              if (isLocal) {
+                setShowRoomMenu((p) => !p);
+              } else {
+                copyRoomLink();
+              }
+            }}
+            className="font-mono-riso px-2.5 py-0.5 bg-white border-2 border-[#181816] hover:bg-[#F4D35E] text-[#181816] truncate max-w-[8rem] sm:max-w-none transition-colors font-semibold"
+            title={isLocal ? 'Hover for room options' : 'Click to copy room invite URL'}
+          >
+            {isLocal ? 'Local' : copied ? 'COPIED!' : `RM:${roomId}`}
+          </button>
+
+          {showRoomMenu && (
+            <div className="absolute left-0 top-full pt-1 w-40 z-50">
+              <div className="bg-[#F4F1EA] border-2 border-[#181816] riso-shadow-sm flex flex-col font-mono-riso text-[0.7rem]">
+                <button
+                  onClick={() => {
+                    setShowRoomMenu(false);
+                    onOpenRoomModal('join');
+                  }}
+                  className="w-full px-2.5 py-1.5 text-left hover:bg-[#F4D35E] border-b-2 border-[#181816]"
+                >
+                  Join A Room
+                </button>
+
+                <button
+                  onClick={() => {
+                    setShowRoomMenu(false);
+                    onOpenRoomModal('create');
+                  }}
+                  className={`w-full px-2.5 py-1.5 text-left hover:bg-[#F4D35E] ${
+                    !isLocal ? 'border-b-2 border-[#181816]' : ''
+                  }`}
+                >
+                  Create Room
+                </button>
+
+                {!isLocal && (
+                  <button
+                    onClick={() => {
+                      setShowRoomMenu(false);
+                      onSwitchToLocal();
+                    }}
+                    className="w-full px-2.5 py-1.5 text-left hover:bg-[#F4D35E] text-[#1B4965] font-semibold"
+                  >
+                    Local Lobby
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="relative" ref={usersMenuRef}>
           <button
             onClick={() => setShowUsers((p) => !p)}
-            className="font-mono-riso px-2 py-1 bg-[#1B4965] text-white border-2 border-[#181816] hover:bg-[#153a50] whitespace-nowrap"
+            className="font-mono-riso px-2 py-0.5 bg-[#1B4965] text-white border-2 border-[#181816] hover:bg-[#153a50] whitespace-nowrap"
           >
             {users.length} LIVE
           </button>
 
           {showUsers && (
-            <div className="absolute left-0 top-9 w-60 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow p-3 z-50 font-sans">
-              <div className="font-mono-riso text-[11px] font-bold uppercase border-b-2 border-[#181816] pb-1.5 mb-2 flex justify-between">
-                <span>Active ({users.length})</span>
+            <div className="absolute left-0 top-full mt-1.5 w-60 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow p-3 z-50 font-sans">
+              <div className="font-mono-riso text-[0.7rem] font-bold uppercase border-b-2 border-[#181816] pb-1.5 mb-2 flex justify-between">
+                <span>{isLocal ? 'Local (Only You)' : `Active (${users.length})`}</span>
                 <button onClick={() => setShowUsers(false)} className="text-[#E33E2B]">
                   [X]
                 </button>
@@ -164,14 +231,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               setShowFileMenu((p) => !p);
               setShowExportSub(false);
             }}
-            className="px-2 py-1 bg-white border-2 border-[#181816] hover:bg-[#F4D35E]"
+            className="px-2 py-0.5 bg-white border-2 border-[#181816] hover:bg-[#F4D35E]"
           >
             FILE
           </button>
 
           {showFileMenu && (
-            <div className="absolute right-0 top-9 w-28 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow-sm z-50 flex flex-col">
-              {/* Row 1: Export (hover opens PNG / JSON submenu) */}
+            <div className="absolute right-0 top-full mt-1.5 w-28 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow-sm z-50 flex flex-col">
               <div
                 className="relative"
                 onMouseEnter={() => setShowExportSub(true)}
@@ -189,7 +255,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="absolute right-full top-[-2px] w-24 bg-[#F4F1EA] border-2 border-[#181816] riso-shadow-sm flex flex-col">
                     <button
                       onClick={() => {
-                        exportToPNG(elements, `board-${roomId}.png`);
+                        exportToPNG(elements, `board-${isLocal ? 'local' : roomId}.png`);
                         setShowFileMenu(false);
                         setShowExportSub(false);
                       }}
@@ -200,7 +266,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                     <button
                       onClick={() => {
-                        exportToJSON(elements, roomId);
+                        exportToJSON(elements, isLocal ? 'local' : roomId);
                         setShowFileMenu(false);
                         setShowExportSub(false);
                       }}
@@ -212,7 +278,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 )}
               </div>
 
-              {/* Row 2: Import (opens upload dialog) */}
               <button
                 onClick={() => {
                   setShowFileMenu(false);
@@ -237,7 +302,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         <button
           onClick={onClear}
-          className="px-2 py-1 bg-[#E33E2B] text-white border-2 border-[#181816] hover:bg-[#c83220]"
+          className="px-2 py-0.5 bg-[#E33E2B] text-white border-2 border-[#181816] hover:bg-[#c83220]"
           title="Clear board"
         >
           CLR
@@ -247,7 +312,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center">
           <button
             onClick={() => adjustZoom(-0.15)}
-            className="px-1.5 sm:px-2 py-1 bg-white border-2 border-[#181816] hover:bg-[#F4D35E]"
+            className="px-1.5 sm:px-2 py-0.5 bg-white border-2 border-[#181816] hover:bg-[#F4D35E]"
             title="Zoom Out (-15%)"
           >
             -
@@ -255,7 +320,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <button
             onClick={onResetView}
-            className="px-1.5 sm:px-2 py-1 bg-white border-y-2 border-[#181816] hover:bg-[#F4D35E] min-w-[44px] sm:min-w-[50px] text-center font-semibold"
+            className="px-1.5 sm:px-2 py-0.5 bg-white border-y-2 border-[#181816] hover:bg-[#F4D35E] min-w-[3rem] sm:min-w-[3.25rem] text-center font-semibold"
             title="Reset Zoom & Pan"
           >
             {Math.round(camera.zoom * 100)}%
@@ -263,7 +328,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <button
             onClick={() => adjustZoom(0.15)}
-            className="px-1.5 sm:px-2 py-1 bg-white border-2 border-[#181816] hover:bg-[#F4D35E]"
+            className="px-1.5 sm:px-2 py-0.5 bg-white border-2 border-[#181816] hover:bg-[#F4D35E]"
             title="Zoom In (+15%)"
           >
             +
