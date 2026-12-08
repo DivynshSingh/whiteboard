@@ -1,0 +1,97 @@
+Collaborative Whiteboard
+========================
+
+A full-stack real-time collaborative whiteboard built with React, TypeScript,
+Vite, Tailwind CSS, Express, and Socket.io. It supports both offline local
+sketching and live multi-user rooms on an infinite 2D canvas.
+
+
+Quick Start
+-----------
+
+Prerequisites: Node.js 18+ and npm.
+
+Install all root, client, and server dependencies:
+
+    npm run install:all
+
+Start both the WebSocket server (port 5000) and Vite client (port 5173):
+
+    npm run dev
+
+Other root scripts:
+
+* npm run dev:server : Run the Express / Socket.io server in watch mode
+* npm run dev:client : Run the Vite development server
+* npm run build      : Type-check and build the client bundle
+
+
+Workspace Modes
+---------------
+
+* Local Lobby (Only You): Default private mode on startup. Progress is
+  saved automatically to localStorage under the whiteboard-local key.
+* Create Room: Instantiates a new room on the server with a user-supplied
+  room ID and returns an error if that ID already exists.
+* Join A Room: Connects to an existing server room by ID, or reports
+  "Room not found" if no room exists under that ID.
+
+Use the top-left Local (or RM:<id>) menu to switch between Local Lobby,
+Join A Room, and Create Room at any time.
+
+
+Tools and Shortcuts
+-------------------
+
+* V           : Select, marquee-select, move, and corner-resize
+* H / Space   : Pan / Hand tool (or drag with middle mouse button)
+* P           : Freehand pen
+* Shift + P   : Highlighter marker
+* E           : Eraser (click or drag across elements)
+* R           : Rectangle
+* O           : Ellipse
+* A           : Arrow
+* L           : Line
+* T           : Text box (double-click to edit, Ctrl + Enter to commit)
+* K           : Laser pointer (independent fading trails per stroke)
+* F           : Reposition camera onto your last edited element
+* Ctrl + Z    : Undo
+* Ctrl + Y    : Redo (also Ctrl + Shift + Z)
+* Ctrl + D    : Duplicate selected elements
+* Delete      : Delete selected elements
+
+
+Rendering and Navigation
+------------------------
+
+The canvas uses a two-layer pipeline (staticCanvas and overlayCanvas)
+backed by a 150% viewport-overscan offscreen cache:
+
+* Viewport culling: Skips elements outside a 150% expanded viewport bounds.
+* Geometry caching: Caches element bounds and Path2D objects in a WeakMap.
+* Batching and LOD: Batches grid dots and adjacent compatible strokes into fewer
+  draw calls, and simplifies curves, dashes, and tiny text when zoomed out.
+* Smooth zoom and pan: Interpolates camera translations and uses high-quality
+  GPU resampling above 50% zoom with 5% interval rasterization between 10% and 50%.
+* Viewport controls: Header zoom controls (-, 100% / 150% reset, +) step
+  by 15%; FILE menu exports PNG / JSON and imports .json backups.
+
+
+Repository Layout
+-----------------
+
+* client/src/App.tsx                        : App state, room sync, and history
+* client/src/types.ts                       : Shared canvas, user, and trail types
+* client/src/components/Navbar.tsx          : Room switcher, live users, file menu, zoom
+* client/src/components/Toolbar.tsx         : Top tool dock and Reposition button
+* client/src/components/PropertiesPanel.tsx : Color swatches, stroke width (0-24), fill, typography
+* client/src/components/WhiteboardCanvas.tsx: Two-layer canvas, offscreen cache, pointer input
+* client/src/components/JoinModal.tsx       : Local Lobby, Join A Room, and Create A Room modal
+* client/src/services/socket.ts             : Socket.io client wrapper
+* client/src/utils/cache.ts                 : WeakMap bounds, Path2D, and LOD cache
+* client/src/utils/geometry.ts              : Hit-testing, transforms, and viewport bounds
+* client/src/utils/renderer.ts              : Grid, LOD primitives, batching, cursors, lasers
+* client/src/utils/export.ts                : PNG and JSON export/import helpers
+* client/src/utils/id.ts                    : Browser/HTTP-safe unique ID generator
+* server/src/index.ts                       : Express + Socket.io room and state server
+* server/src/types.ts                       : Server element and user definitions

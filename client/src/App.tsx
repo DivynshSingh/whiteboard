@@ -184,9 +184,9 @@ export const App: React.FC = () => {
     const preventGesture = (e: Event) => e.preventDefault();
 
     window.addEventListener('wheel', preventCtrlWheel, { passive: false });
-    document.addEventListener('gesturestart', preventGesture, { passive: false } as AddEventListenerOptions);
-    document.addEventListener('gesturechange', preventGesture, { passive: false } as AddEventListenerOptions);
-    document.addEventListener('gestureend', preventGesture, { passive: false } as AddEventListenerOptions);
+    document.addEventListener('gesturestart', preventGesture, { passive: false });
+    document.addEventListener('gesturechange', preventGesture, { passive: false });
+    document.addEventListener('gestureend', preventGesture, { passive: false });
 
     return () => {
       window.removeEventListener('wheel', preventCtrlWheel);
