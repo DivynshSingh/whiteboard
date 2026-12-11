@@ -8,7 +8,11 @@ app.use(express.json());
 const server = http.createServer(app);
 const io = new Server(server, {
     cors: {
-        origin: '*',
+        origin: [
+            'https://riso-board.dvynsh.workers.dev',
+            'http://localhost:5173',
+            'http://127.0.0.1:5173'
+        ],
         methods: ['GET', 'POST']
     }
 });
@@ -215,5 +219,5 @@ io.on('connection', (socket) => {
 });
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {
-    console.log(`🚀 Whiteboard WebSocket Server running on http://localhost:${PORT}`);
+    console.log(`[WS] Whiteboard WebSocket Server running on http://localhost:${PORT}`);
 });

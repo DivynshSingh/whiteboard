@@ -15,21 +15,21 @@ class SocketService {
   private activeRoomId: string | null = null;
 
   private getServerUrl(): string {
-    if (typeof window !== 'undefined' && window.location) {
-      const hostname = window.location.hostname || 'localhost';
-      return `http://${hostname}:5000`;
-    }
-    return 'http://localhost:5000';
+    return import.meta.env.VITE_SERVER_URL || 'https://riso-board-be.duckdns.org';
   }
 
   connect(): Socket {
     if (!this.socket) {
       this.socket = io(this.getServerUrl(), {
-        transports: ['websocket', 'polling'],
+        transports: ['polling', 'websocket'],
+        tryAllTransports: true,
         reconnectionAttempts: 10,
         reconnectionDelay: 1000
       });
+    } else if (!this.socket.connected && !this.socket.active) {
+      this.socket.connect();
     }
+
     return this.socket;
   }
 
@@ -51,13 +51,22 @@ class SocketService {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        socket.off('connect', sendAction);
         socket.off('connect_error', onConnectError);
 
         if (res.ok && res.roomId) {
           this.activeRoomId = res.roomId;
+        } else if (!this.activeRoomId && !socket.connected) {
+          socket.disconnect();
         }
 
         resolve(res);
+      };
+
+      const sendAction = () => {
+        socket.emit(event, { roomId, user }, (res: RoomActionResult) => {
+          finish(res || { ok: false, error: 'Unexpected server response' });
+        });
       };
 
       const onConnectError = () => {
@@ -66,12 +75,15 @@ class SocketService {
 
       const timer = setTimeout(() => {
         finish({ ok: false, error: 'Server timed out' });
-      }, 5000);
+      }, 8000);
 
+      if (socket.connected) {
+        sendAction();
+        return;
+      }
+
+      socket.once('connect', sendAction);
       socket.once('connect_error', onConnectError);
-      socket.emit(event, { roomId, user }, (res: RoomActionResult) => {
-        finish(res || { ok: false, error: 'Unexpected server response' });
-      });
     });
   }
 
