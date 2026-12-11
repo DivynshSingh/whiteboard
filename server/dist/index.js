@@ -5,6 +5,35 @@ import cors from 'cors';
 const app = express();
 app.use(cors());
 app.use(express.json());
+const logEvent = (scope, message, meta) => {
+    const ts = new Date().toISOString();
+    if (meta) {
+        console.log(`${ts} [${scope}] ${message}`, JSON.stringify(meta));
+    }
+    else {
+        console.log(`${ts} [${scope}] ${message}`);
+    }
+};
+const pickHeaders = (headers) => ({
+    host: headers.host,
+    origin: headers.origin,
+    connection: headers.connection,
+    upgrade: headers.upgrade,
+    userAgent: headers['user-agent'],
+    xForwardedFor: headers['x-forwarded-for'],
+    xForwardedProto: headers['x-forwarded-proto'],
+    xForwardedHost: headers['x-forwarded-host'],
+    secWebSocketVersion: headers['sec-websocket-version'],
+    secWebSocketKey: headers['sec-websocket-key'] ? 'present' : undefined,
+    secWebSocketExtensions: headers['sec-websocket-extensions'],
+    secWebSocketProtocol: headers['sec-websocket-protocol']
+});
+const getEngineSid = (conn) => {
+    return conn?.id;
+};
+const getRemoteAddress = (socket) => {
+    return socket?.remoteAddress;
+};
 const server = http.createServer(app);
 const io = new Server(server, {
     cors: {
@@ -15,6 +44,98 @@ const io = new Server(server, {
         ],
         methods: ['GET', 'POST']
     }
+});
+// Log all incoming HTTP requests (must be attached after Socket.IO wraps 'request')
+server.prependListener('request', (req, res) => {
+    const startedAt = Date.now();
+    const remoteAddress = req.socket?.remoteAddress;
+    logEvent('HTTP:REQ', `${req.method || 'GET'} ${req.url || ''}`, {
+        httpVersion: req.httpVersion,
+        remoteAddress,
+        headers: pickHeaders(req.headers)
+    });
+    res.on('finish', () => {
+        logEvent('HTTP:RES', `${req.method || 'GET'} ${req.url || ''}`, {
+            statusCode: res.statusCode,
+            durationMs: Date.now() - startedAt
+        });
+    });
+    res.on('close', () => {
+        if (!res.writableFinished) {
+            logEvent('HTTP:ABORT', `${req.method || 'GET'} ${req.url || ''}`, {
+                statusCode: res.statusCode,
+                durationMs: Date.now() - startedAt
+            });
+        }
+    });
+});
+// Log every WebSocket upgrade attempt before Engine.IO handles/aborts it
+server.prependListener('upgrade', (req, socket, head) => {
+    const startedAt = Date.now();
+    logEvent('HTTP:UPGRADE', `Upgrade request ${req.url || ''}`, {
+        httpVersion: req.httpVersion,
+        remoteAddress: getRemoteAddress(socket),
+        headBytes: head.length,
+        headers: pickHeaders(req.headers)
+    });
+    socket.on('error', (err) => {
+        logEvent('HTTP:UPGRADE_ERR', `Upgrade socket error ${req.url || ''}`, {
+            error: err.message
+        });
+    });
+    socket.once('close', (hadError) => {
+        logEvent('HTTP:UPGRADE_CLOSE', `Upgrade socket closed ${req.url || ''}`, {
+            hadError: Boolean(hadError),
+            durationMs: Date.now() - startedAt
+        });
+    });
+});
+server.on('clientError', (err, socket) => {
+    logEvent('HTTP:CLIENT_ERR', err.message, {
+        code: err.code,
+        remoteAddress: getRemoteAddress(socket)
+    });
+});
+io.engine.on('initial_headers', (headers, req) => {
+    logEvent('ENGINE:HEADERS', `Initial headers ${req.url || ''}`, { headers });
+});
+io.engine.on('connection_error', (err) => {
+    logEvent('ENGINE:CONN_ERR', err.message, {
+        code: err.code,
+        context: err.context,
+        url: err.req?.url,
+        headers: err.req ? pickHeaders(err.req.headers) : undefined
+    });
+});
+io.engine.on('connection', (rawSocket) => {
+    const sid = getEngineSid(rawSocket);
+    logEvent('ENGINE:CONNECT', 'Engine session opened', {
+        sid,
+        transport: rawSocket.transport.name,
+        remoteAddress: rawSocket.remoteAddress,
+        origin: rawSocket.request?.headers?.origin
+    });
+    rawSocket.on('upgrading', (transport) => {
+        logEvent('ENGINE:UPGRADING', 'Probing upgrade transport', {
+            sid,
+            from: rawSocket.transport.name,
+            to: transport.name
+        });
+    });
+    rawSocket.on('upgrade', (transport) => {
+        logEvent('ENGINE:UPGRADED', 'Transport upgrade complete', {
+            sid,
+            transport: transport.name
+        });
+    });
+    rawSocket.on('close', (reason, description) => {
+        logEvent('ENGINE:CLOSE', 'Engine session closed', {
+            sid,
+            transport: rawSocket.transport.name,
+            reason,
+            description
+        });
+    });
 });
 const rooms = new Map();
 // REST endpoints
@@ -34,6 +155,20 @@ app.get('/api/rooms/:roomId', (req, res) => {
 io.on('connection', (socket) => {
     let currentRoomId = null;
     let currentUser = null;
+    logEvent('IO:CONNECT', 'Socket.IO connected', {
+        socketId: socket.id,
+        engineSid: getEngineSid(socket.conn),
+        transport: socket.conn.transport.name,
+        origin: socket.handshake.headers.origin,
+        address: socket.handshake.address
+    });
+    socket.conn.on('upgrade', (transport) => {
+        logEvent('IO:UPGRADE', 'Socket.IO transport upgraded', {
+            socketId: socket.id,
+            engineSid: getEngineSid(socket.conn),
+            transport: transport.name
+        });
+    });
     const leaveCurrentRoom = () => {
         if (!currentRoomId || !currentUser)
             return;
@@ -53,10 +188,12 @@ io.on('connection', (socket) => {
     socket.on('create-room', ({ roomId, user }, ack) => {
         const trimmedId = (roomId || '').trim();
         if (!trimmedId || !user) {
+            logEvent('ROOM:CREATE_ERR', 'Missing roomId or user', { socketId: socket.id });
             ack?.({ ok: false, error: 'Room ID is required' });
             return;
         }
         if (rooms.has(trimmedId)) {
+            logEvent('ROOM:CREATE_ERR', 'Room already exists', { socketId: socket.id, roomId: trimmedId });
             ack?.({ ok: false, error: 'Room already exists' });
             return;
         }
@@ -75,17 +212,24 @@ io.on('connection', (socket) => {
             users: Array.from(room.users.values())
         };
         socket.emit('room-state', state);
+        logEvent('ROOM:CREATE_OK', 'Room created', {
+            socketId: socket.id,
+            roomId: trimmedId,
+            transport: socket.conn.transport.name
+        });
         ack?.({ ok: true, roomId: trimmedId, user: currentUser, ...state });
     });
     // Join an existing room (fails with "Room not found" if it doesn't exist)
     socket.on('join-room', ({ roomId, user }, ack) => {
         const trimmedId = (roomId || '').trim();
         if (!trimmedId || !user) {
+            logEvent('ROOM:JOIN_ERR', 'Missing roomId or user', { socketId: socket.id });
             ack?.({ ok: false, error: 'Room ID is required' });
             return;
         }
         const room = rooms.get(trimmedId);
         if (!room) {
+            logEvent('ROOM:JOIN_ERR', 'Room not found', { socketId: socket.id, roomId: trimmedId });
             ack?.({ ok: false, error: 'Room not found' });
             return;
         }
@@ -100,9 +244,16 @@ io.on('connection', (socket) => {
         };
         socket.emit('room-state', state);
         socket.to(trimmedId).emit('user-joined', currentUser);
+        logEvent('ROOM:JOIN_OK', 'Room joined', {
+            socketId: socket.id,
+            roomId: trimmedId,
+            transport: socket.conn.transport.name,
+            userCount: room.users.size
+        });
         ack?.({ ok: true, roomId: trimmedId, user: currentUser, ...state });
     });
     socket.on('leave-room', () => {
+        logEvent('ROOM:LEAVE', 'Client left room', { socketId: socket.id, roomId: currentRoomId });
         leaveCurrentRoom();
     });
     // Cursor movement
@@ -213,7 +364,15 @@ io.on('connection', (socket) => {
         }
         socket.to(roomId).emit('elements-synced', elements);
     });
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason, details) => {
+        logEvent('IO:DISCONNECT', 'Socket.IO disconnected', {
+            socketId: socket.id,
+            engineSid: getEngineSid(socket.conn),
+            transport: socket.conn.transport.name,
+            roomId: currentRoomId,
+            reason,
+            details
+        });
         leaveCurrentRoom();
     });
 });

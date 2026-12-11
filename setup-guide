@@ -1,22 +1,23 @@
-edit https://riso-board.dvynsh.workers.dev/ in cors
-setupscript below
-=================
+Script to setup env, nodeapp.service, caddy reverse-proxy
+=========================================================
+
+env setup
+---------
 
 sudo fallocate -l 1G /swapfile
 sudo chmod 600 /swapfile
 sudo mkswap /swapfile
 sudo swapon /swapfile
 echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-
 sudo apt-get update && sudo apt-get install -y curl git debian-keyring debian-archive-keyring apt-transport-https
 curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
-sudo apt-get install -y nodejs
+sudo apt-get install -y nodejs caddy
+scp -i your_pem_from_aws.pem -r 'pathToYourServerRepo'* username@ipaddress:/pathToDest/
 
-sudo apt-get update && sudo apt-get install -y caddy
 
-scp -i /home/dvynsh/Downloads/riso-board-t4gu.pem -r '/home/dvynsh/Documents/Learning/Dev Space/Collaborative Whiteboard/server/'* admin@65.0.92.16:/home/admin/riso-board/
+nodeapp systemd setup
+---------------------
 
------
 sudo tee /etc/systemd/system/nodeapp.service > /dev/null <<'EOF'
 [Unit]
 Description=Node.js Web App
@@ -34,15 +35,14 @@ Environment=PORT=5000
 [Install]
 WantedBy=multi-user.target
 EOF
------
-
 sudo systemctl daemon-reload
 sudo systemctl enable --now nodeapp
 sudo systemctl status nodeapp
 
 
-caddy
------
+caddy rever-proxy setup
+-----------------------
+
 sudo tee /etc/caddy/Caddyfile > /dev/null <<'EOF'
 https://riso-board-be.duckdns.org {
     reverse_proxy localhost:5000
@@ -51,8 +51,6 @@ https://riso-board-be.duckdns.org {
     }
 }
 EOF
------
-
 sudo mkdir -p /var/log/caddy
 sudo chown -R caddy:caddy /var/log/caddy
 sudo systemctl reload caddy
